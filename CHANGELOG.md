@@ -1,5 +1,31 @@
 # Changelog
 
+## 2.1.0 (unreleased)
+
+### Added
+- Element picker: "Point at it on the page" picks the exact element. The report stores its stable
+  selector (test id, id, labelled attribute, or a short path), visible text, and its box in the
+  screenshot, which is outlined on capture and pinned on the admin screenshot. The hand-off and the
+  review API include it.
+- Trail: the last 20 clicks and page changes before sending, paths only, sent with the report.
+- Private fields (password, card, one-time code, and anything marked `data-fb-ignore`) are blacked
+  out on every screenshot.
+- Board: one column per state, sorted by priority, with quick moves (state, priority, assign to
+  me) and filters by words, kind, priority, tag and assignee. The list takes the same filters.
+- Priority (P1 to P3), tags and assignee on every report, in triage, the review API and the CSV.
+- Merge duplicates: merged reports leave the board and the API list, and each reporter hears back
+  when the report that stays ships. Unmerge puts one back.
+- Review links (`FEEDBACK_AUDIENCE=review`): the widget shows only to admins and people who opened
+  a link with the review key, for client sign-off or a beta group.
+- `migrations/upgrade-2.1.sql` for 2.0 databases.
+
+### Changed
+- Moving a report to Fixed from the board without a What changed note opens the report instead.
+- The disclosure line in the form names the trail and the blacked-out fields.
+
+### Fixed
+- A page with a transparent background no longer captures as a black screenshot.
+
 ## 2.0.0 (2026-12-01)
 
 Rewritten from the single-file porting guide (1.x) into a tested reference kit.

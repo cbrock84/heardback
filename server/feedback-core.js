@@ -6,6 +6,7 @@ export const KINDS = { problem: 'Something is wrong', idea: 'An idea', question:
 export const KIND_SHORT = { problem: 'Problem', idea: 'Idea', question: 'Question', praise: 'Praise' };
 export const STATES = { new: 'New', known: 'Known issue', planned: 'On the roadmap', fixed: 'Fixed', closed: 'Closed' };
 export const TONES = { new: 'warn', known: 'info', planned: 'info', fixed: 'ok', closed: 'muted' };
+export const PRIORITIES = { p1: 'P1 urgent', p2: 'P2 soon', p3: 'P3 later' };
 export const BUCKETS = { progress: 'In progress', next: 'Planned', later: 'Later', considering: 'Considering', shipped: 'Shipped' };
 
 export const LIMITS = Object.freeze({
@@ -28,10 +29,19 @@ export const LIMITS = Object.freeze({
   NOTICES_PER_TICK: 20,
   ALERT_DELAY_MINUTES: 10,
   ERRORS_POSTED_PER_PAGE: 3,
+  SELECTOR: 300,
+  ELEMENT_TEXT: 80,
+  TRAIL: 20,
+  TRAIL_CHARS: 200,
+  TAGS: 8,
+  TAG_CHARS: 24,
+  SEARCH: 100,
+  REVIEW_DAYS: 14,
 });
 
 export const isKind = v => typeof v === 'string' && Object.hasOwn(KINDS, v);
 export const isStatus = v => typeof v === 'string' && Object.hasOwn(STATES, v);
+export const isPriority = v => typeof v === 'string' && Object.hasOwn(PRIORITIES, v);
 
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 export const str = (v, n) => String(v ?? '').trim().slice(0, n);
@@ -111,6 +121,52 @@ export function cleanErrors(raw) {
   return list.filter(e => typeof e === 'string' && e.trim()).map(e => e.trim().slice(0, LIMITS.ERROR_CHARS)).slice(0, LIMITS.ERRORS);
 }
 
+/** Token-shaped words inside free text become `:token` (trail entries, element text). */
+const scrubTokens = s => String(s).replace(/[A-Za-z0-9_-]{16,}/g, w => (looksLikeToken(w) ? ':token' : w));
+
+/**
+ * The element the reporter picked: { selector, tag, text, box: {x, y, w, h}, shot_w, shot_h } or
+ * null. The box is in screenshot pixels so a pin can be drawn on the stored image; numbers are
+ * clamped to the screenshot. Text is capped at 80 and token-scrubbed; inputs never send a value.
+ */
+export function cleanElement(raw) {
+  let e = raw;
+  if (typeof raw === 'string') { try { e = JSON.parse(raw); } catch { return null; } }
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return null;
+  const selector = oneLine(e.selector).slice(0, LIMITS.SELECTOR);
+  if (!selector) return null;
+  const int = (v, max) => Math.max(0, Math.min(Math.round(Number(v) || 0), max));
+  const shotW = int(e.shot_w, 20000), shotH = int(e.shot_h, 20000);
+  const b = e.box && typeof e.box === 'object' ? e.box : null;
+  const box = b && shotW && shotH ? { x: int(b.x, shotW), y: int(b.y, shotH), w: int(b.w, shotW), h: int(b.h, shotH) } : null;
+  return {
+    selector,
+    tag: String(e.tag ?? '').toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 20) || null,
+    text: scrubTokens(oneLine(e.text)).slice(0, LIMITS.ELEMENT_TEXT) || null,
+    box, shot_w: box ? shotW : null, shot_h: box ? shotH : null,
+  };
+}
+
+/** The last clicks and page changes before the report: strings, at most 20, each one line, capped and token-scrubbed. */
+export function cleanTrail(raw) {
+  let list = raw;
+  if (typeof raw === 'string') { try { list = JSON.parse(raw); } catch { return []; } }
+  if (!Array.isArray(list)) return [];
+  return list.filter(t => typeof t === 'string' && t.trim()).slice(-LIMITS.TRAIL).map(t => scrubTokens(oneLine(t)).slice(0, LIMITS.TRAIL_CHARS));
+}
+
+/** Tags: comma or space separated; lowercase letters, digits and dashes; unique; at most 8 of 24 characters. */
+export function cleanTags(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,\s]+/);
+  const out = [];
+  for (const t of list) {
+    const tag = String(t).toLowerCase().replace(/[^a-z0-9-]/g, '').replace(/^-+|-+$/g, '').slice(0, LIMITS.TAG_CHARS);
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out.slice(0, LIMITS.TAGS);
+}
+export const tagList = raw => cleanTags(raw);
+
 /** The image type from its first bytes. Only PNG, JPEG and WebP are ever accepted; the declared type is ignored. */
 export function sniffImage(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
@@ -158,6 +214,10 @@ export function handoffText(r, { origin = '', repo = '', shotPath = id => `/admi
     ...String(r.comment ?? '').split(/\r?\n/).map(l => `> ${l}`),
   ];
   if (errs.length) lines.push('', 'Errors and failed requests on the page:', ...errs.map(e => `- \`${oneLine(e)}\``));
+  const el = cleanElement(r.element);
+  if (el) lines.push('', `Element they picked: \`${el.selector}\`${el.text ? ` (text: ${el.text})` : ''}`);
+  const trail = cleanTrail(r.trail);
+  if (trail.length) lines.push('', 'What they did before sending (oldest first):', ...trail.map(t => `- ${t}`));
   if (r.shot_key ?? r.shotKey) lines.push('', `Screenshot (admin sign-in): ${origin}${shotPath(r.id)}`);
   if (r.staff_note ?? r.staffNote) lines.push('', 'Staff note:', r.staff_note ?? r.staffNote);
   lines.push('', `Find the cause in ${repo || 'the repository'}, fix it, add a test, and open a pull request.`);

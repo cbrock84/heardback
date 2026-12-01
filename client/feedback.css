@@ -28,6 +28,11 @@
 .fb-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .fb-tools [aria-pressed="true"] { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
 .fb-canvas { display: block; width: 100%; height: auto; max-height: 320px; object-fit: contain; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); cursor: crosshair; touch-action: none; }
+.fb-pick { display: flex; flex-direction: column; gap: 6px; }
+.fb-picked { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; font-size: .8125rem; }
+.fb-picked code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.fb-pick-box { position: fixed; z-index: 2147483646; pointer-events: none; border: 2px dashed var(--primary); border-radius: 4px; background: rgb(37 99 235 / .08); }
+.fb-pick-hint { position: fixed; z-index: 2147483647; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 14px; border-radius: var(--r-full); background: var(--text); color: var(--surface); font-size: .875rem; box-shadow: var(--shadow-lg); pointer-events: none; }
 .fb-result { margin: 0; min-height: 1.25rem; font-size: .875rem; }
 .fb-result.ok { color: var(--ok); }
 .fb-result.warn { color: var(--warn); }
@@ -45,6 +50,28 @@
 .fb-known li { margin-bottom: 6px; }
 .fb-handoff textarea { width: 100%; font-family: var(--font-mono); font-size: .8125rem; }
 
+/* screenshot with the picked element pinned: an <svg> over the <img>, same viewBox as the image */
+.fb-pinned { position: relative; display: inline-block; max-width: 100%; margin: 0; }
+.fb-pinned img { display: block; max-width: 100%; height: auto; }
+.fb-pinned svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.fb-pinned rect { fill: rgb(37 99 235 / .12); stroke: #2563eb; stroke-width: 4; vector-effect: non-scaling-stroke; cursor: pointer; }
+.fb-pinned a:focus-visible rect { stroke-width: 6; }
+.fb-trail { margin: 0; padding-left: 18px; font-family: var(--font-mono); font-size: .8125rem; }
+
+/* board */
+.fb-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(240px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 8px; }
+.fb-col { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px; border-radius: var(--r-lg); background: var(--surface-2); border: 1px solid var(--border); }
+.fb-col h3 { display: flex; justify-content: space-between; margin: 0; font-size: .875rem; }
+.fb-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-xs); font-size: .8125rem; }
+.fb-card a { font-weight: 600; color: var(--text); }
+.fb-card .fb-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); }
+.fb-card form { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.fb-card select { font-size: .75rem; }
+.fb-prio { font-weight: 700; }
+.fb-prio.p1 { color: var(--danger, #b42318); }
+.fb-prio.p2 { color: var(--warn); }
+.fb-tag { padding: 1px 8px; border-radius: var(--r-full); background: var(--tint); color: var(--tint-ink); }
+
 /* roadmap */
 .road-grid { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
 .road-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 16px 18px; box-shadow: var(--shadow-xs); }
@@ -52,4 +79,4 @@
 .road-card p { margin: 0; color: var(--text-2); font-size: .875rem; }
 
 @media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-strip a:first-of-type { margin-left: 0; } }
-@media print { .fb-fab, .fb-strip, .fb-dialog { display: none !important; } }
+@media print { .fb-fab, .fb-strip, .fb-dialog, .fb-pick-box, .fb-pick-hint { display: none !important; } }

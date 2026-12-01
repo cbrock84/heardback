@@ -89,3 +89,34 @@ test('pageLabelFromPath and timingSafeEqual', () => {
   assert.ok(!c.timingSafeEqual('abc', 'abd'));
   assert.ok(!c.timingSafeEqual('abc', 'abcd'));
 });
+
+test('cleanElement keeps a selector and clamps the box to the screenshot', () => {
+  const e = c.cleanElement(JSON.stringify({ selector: 'button#pay\n`x`', tag: 'BUTTON<', text: 'Pay Zx81kd9fj2LkQmw8aP0s', box: { x: 10, y: -5, w: 99999, h: 20 }, shot_w: 800, shot_h: 600 }));
+  assert.equal(e.selector, 'button#pay x');
+  assert.equal(e.tag, 'button');
+  assert.equal(e.text, 'Pay :token');
+  assert.deepEqual(e.box, { x: 10, y: 0, w: 800, h: 20 });
+  assert.equal(c.cleanElement({ selector: '' }), null);
+  assert.equal(c.cleanElement('not json'), null);
+  assert.equal(c.cleanElement({ selector: '#a', box: { x: 1 } }).box, null, 'no screenshot size, no box');
+});
+
+test('cleanTrail keeps the last 20, one line each, tokens removed', () => {
+  const t = c.cleanTrail(Array.from({ length: 25 }, (_, i) => `-${i}s click #b${i}`));
+  assert.equal(t.length, 20);
+  assert.equal(t[0], '-5s click #b5');
+  assert.deepEqual(c.cleanTrail(['page /x/Zx81kd9fj2LkQmw8aP0s', 'a\nb', 7]), ['page /x/:token', 'a b']);
+  assert.deepEqual(c.cleanTrail('nope'), []);
+});
+
+test('cleanTags normalizes, dedupes and caps', () => {
+  assert.deepEqual(c.cleanTags('UI, Checkout  ui -x- ##'), ['ui', 'checkout', 'x']);
+  assert.equal(c.cleanTags(Array.from({ length: 12 }, (_, i) => `t${i}`)).length, 8);
+});
+
+test('handoff includes the picked element and the trail as data', () => {
+  const text = c.handoffText({ id: 4, kind: 'problem', side: 'app', created_at: '2026-12-01T00:00:00Z', page: '/pay', comment: 'x',
+    element: JSON.stringify({ selector: 'button#pay', text: 'Pay' }), trail: JSON.stringify(['-3s click button#pay "Pay"']) });
+  assert.match(text, /Element they picked: `button#pay` \(text: Pay\)/);
+  assert.match(text, /What they did before sending \(oldest first\):\n- -3s click button#pay "Pay"/);
+});

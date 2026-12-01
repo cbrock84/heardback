@@ -32,10 +32,16 @@ CREATE TABLE IF NOT EXISTS feedback (
   viewport        TEXT,
   agent           TEXT,
   errors          TEXT,                          -- JSON array of strings, <= 10
+  element         TEXT,                          -- JSON: picked element {selector, tag, text, box, shot_w, shot_h}
+  trail           TEXT,                          -- JSON array of the last clicks and page changes, <= 20
   status          TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'known', 'planned', 'fixed', 'closed')),
   title           TEXT,                          -- public Known issues line, <= 140
   staff_note      TEXT,                          -- admins only, <= 2000
   roadmap_item_id INTEGER REFERENCES roadmap_items (id) ON DELETE SET NULL,
+  priority        TEXT CHECK (priority IS NULL OR priority IN ('p1', 'p2', 'p3')),
+  tags            TEXT,                          -- comma-separated, lowercase, <= 8
+  assignee        TEXT,                          -- admin email, lowercased
+  duplicate_of    INTEGER REFERENCES feedback (id) ON DELETE SET NULL,  -- merged into this report
   updated_by      TEXT,
   updated_at      TEXT,
   -- closure notice
@@ -57,6 +63,7 @@ CREATE INDEX IF NOT EXISTS feedback_status ON feedback (status, id);
 CREATE INDEX IF NOT EXISTS feedback_email  ON feedback (email, id);
 CREATE INDEX IF NOT EXISTS feedback_org    ON feedback (org_id);
 CREATE INDEX IF NOT EXISTS feedback_road   ON feedback (roadmap_item_id);
+CREATE INDEX IF NOT EXISTS feedback_dup    ON feedback (duplicate_of);
 
 CREATE TABLE IF NOT EXISTS feedback_views (
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC

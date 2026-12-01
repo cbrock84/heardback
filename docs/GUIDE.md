@@ -41,6 +41,8 @@ keep the behavior, limits and wording.
 22. Install checklist
 23. Acceptance tests
 24. Lessons from production
+25. Review links
+26. Element picker, trail and the board
 
 ---
 
@@ -160,7 +162,9 @@ Switches default **off** or empty. Read them from env or the host's settings sto
 | `FEEDBACK_EMAIL_ENABLED` | off | The app emails the reporter on Fixed. Leave off when the review routine emails instead (never both). |
 | `FEEDBACK_ALERT_EMAILS` | empty | Comma-separated addresses that get one email per new report. Empty: no alerts. |
 | `FEEDBACK_STRIP_ENABLED` | on | The blue "tell us what works" line. The green "fixed" line shows regardless. |
-| `FEEDBACK_AUDIENCE` | `all` | `all` signed-in users; `admins` only; `allowlist` = `FEEDBACK_DOMAINS` plus `feedback_orgs`. |
+| `FEEDBACK_AUDIENCE` | `all` | `all` signed-in users; `admins` only; `allowlist` = `FEEDBACK_DOMAINS` plus `feedback_orgs`; `review` = admins plus people who opened the review link (section 25). |
+| `FEEDBACK_REVIEW_KEY` | secret | The key in the review link. Changing it ends every review session. Unset: the link does nothing. |
+| `FEEDBACK_REVIEW_DAYS` | `14` | How long a review link keeps the widget on for that browser. |
 | `FEEDBACK_DOMAINS` | empty | Email domains for `allowlist`. |
 | `FEEDBACK_ORGS_ENABLED` | off | Admins can add whole workspaces to the audience. |
 | `FEEDBACK_ADMIN_EMAILS` | empty | Platform admins, when the host has no admin role. |
@@ -188,6 +192,7 @@ COMMENT 4000   SHOT 5 MB (png, jpeg, webp by magic bytes)   ERRORS 10 x 300 char
 TITLE 140   STAFF_NOTE 2000   CHANGE_NOTE 2000   CHANGE_LINK 400   PAGE 400   STEPS 6 x 240   GUIDE_TITLE 140
 VIEW_DAYS 90   HIDE_DAYS 30   FIXED_LISTED_DAYS 14   SHOT_RETENTION_DAYS 180   NOTICES_PER_TICK 20
 ALERT_DELAY 10 min   JPEG quality: capture 0.82, after markup 0.85   pixelRatio: min(dpr, 2), 1 on iOS
+SELECTOR 300   ELEMENT_TEXT 80   TRAIL 20 x 200 chars   TAGS 8 x 24 chars   SEARCH 100   REVIEW_DAYS 14
 ```
 
 ---
@@ -199,7 +204,11 @@ ALERT_DELAY 10 min   JPEG quality: capture 0.82, after markup 0.85   pixelRatio:
 - `feedback`: one row per report, with the triage fields, the closure notice fields (`change_note`,
   `change_link`, `change_kind`, `change_steps` as a JSON array, `guide_url`, `guide_title`,
   `after_shot_key`, `notified_at`, `notice_result`, `seen_at`) and housekeeping (`alerted_at`,
-  `shots_purged_at`). CHECK constraints on `kind`, `status`, `side` and `change_kind`.
+  `shots_purged_at`). CHECK constraints on `kind`, `status`, `side`, `change_kind` and `priority`.
+  2.1 adds `element` (JSON: the picked element's selector, tag, text and box in screenshot pixels),
+  `trail` (JSON array of the last clicks and page changes), `priority` (`p1`, `p2`, `p3` or null),
+  `tags` (comma-separated), `assignee` (an admin email) and `duplicate_of` (the report it was merged
+  into). Upgrading a 2.0 database: run `migrations/upgrade-2.1.sql` once.
 - `feedback_views`: one count per day, person and page shape.
 - `feedback_strip_hidden`: the strip's × per person, by email so it follows them across devices.
 - `feedback_orgs`: optional workspace allowlist.
@@ -226,6 +235,7 @@ gets a stale email (the statement is at the end of each migration).
 | Your feedback, one report, its images | **Only the reporter** (`WHERE id = ? AND email = ?`). Others get 404, not 403. |
 | Admin triage, detail, screenshots, CSV, roadmap editing, orgs | **Platform admins only.** Screenshots can show any page and any data. |
 | Review API | Bearer `FEEDBACK_ROUTINE_TOKEN` only. |
+| Review link | Anyone signed in who opens it, while `FEEDBACK_AUDIENCE=review`; only the widget, never admin pages. |
 
 Every person in the audience can send, even when their role cannot open other pages: the send route
 must not sit behind per-page permission checks.
@@ -241,13 +251,14 @@ Paths are suggestions; keep the shapes. Every reporter POST needs a same-origin 
 
 | Method | Path | Request | Response |
 |---|---|---|---|
-| POST | `<base>/send` | multipart: `kind`, `comment` (required), `page`, `viewport`, `agent`, `errors` (JSON array), `shot` (marked-up screenshot) or `image` (their own; wins) | `200 {ok, id, message:"Thanks. Your feedback is #<id>."}`; `403` cross-site; `400` unreadable; `422 "Write a few words about it first."`; `422 "The image must be a PNG, JPEG or WebP under 5 MB."` |
+| POST | `<base>/send` | multipart: `kind`, `comment` (required), `page`, `viewport`, `agent`, `errors` (JSON array), `element` (JSON, optional), `trail` (JSON array, optional), `shot` (marked-up screenshot) or `image` (their own; wins) | `200 {ok, id, message:"Thanks. Your feedback is #<id>."}`; `403` cross-site; `400` unreadable; `422 "Write a few words about it first."`; `422 "The image must be a PNG, JPEG or WebP under 5 MB."` |
 | POST | `<base>/error` | JSON `{message, source, line, page}` | `200 {ok}` |
 | POST | `<base>/hide` | form `what` = `strip` or `fixed`, `back` | `303` to `back` when it is a same-site path, else `/` |
 | POST | `<base>/view` | JSON `{path}` (single-page apps only) | `204` |
 | GET | `<base>/known/`, `/roadmap/` | | pages |
 | GET | `<base>/mine/`, `<base>/mine/<id>/` | | Your feedback; one report (owner only, 404 otherwise; opening sets `seen_at`) |
 | GET | `<base>/mine/<id>/shot`, `/after` | | image bytes (section 19 headers) |
+| GET | `<base>/review?k=<key>&back=<path>` | | `303` to `back`; sets the review cookie when the key matches; `end=1` clears it (section 25) |
 
 **Use a fixed URL for send.** Do not post the form through a framework "server action" or RPC whose
 endpoint id changes on every deploy: a report written across a deploy fails and is lost.
@@ -256,8 +267,10 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/admin/feedback/?status=&kind=` | Triage list |
-| GET/POST | `/admin/feedback/<id>/` | Detail; POST multipart `status, title, staff_note, change_note, change_link, change_kind, change_steps, guide_url, guide_title, after` or `action=roadmap` with `road_item` or `road_title, road_text, road_bucket, road_audience` |
+| GET | `/admin/feedback/?status=&kind=&priority=&tag=&assignee=&q=&dupes=` | Triage list (`adminList()`); `assignee` is an email, `me` or `none`; merged duplicates hidden unless `dupes=1` |
+| GET | `/admin/feedback/board/` (same filters but `status`) | Board (`adminBoard()`, section 26) |
+| POST | `/admin/feedback/<id>/move` | Board quick change: `status`, `priority`, `assignee` (`me` allowed), `back` (`adminMove()`) |
+| GET/POST | `/admin/feedback/<id>/` | Detail; POST multipart `status, title, staff_note, priority, tags, assignee, change_note, change_link, change_kind, change_steps, guide_url, guide_title, after`; or `action=roadmap` with `road_item` or `road_title, road_text, road_bucket, road_audience`; or `action=merge` with `into`; or `action=unmerge` |
 | GET | `/admin/feedback/<id>/shot` | Image bytes |
 | GET | `/admin/feedback/feedback.csv` | CSV, newest first, max 5000 rows |
 | GET/POST | `/admin/roadmap/` | Items; `action=ship` calls `shipRoadmapItem()` |
@@ -267,10 +280,10 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| GET | `/api/feedback/reports?status=new` | | array of reports (max 100) with `shot_url`, `admin_url`, notice fields; `422` unknown status |
+| GET | `/api/feedback/reports?status=new` | | array of reports (max 100, merged duplicates left out) with `shot_url`, `admin_url`, notice fields, `element`, `trail`, `priority`, `tags`, `assignee`, `duplicate_of`; `422` unknown status |
 | GET | `/api/feedback/reports/<id>` | | one report, `404` |
 | GET | `/api/feedback/reports/<id>/shot` | | image bytes |
-| PATCH | `/api/feedback/reports/<id>` | any of `status, title, staff_note, change_note, change_link, roadmap_item_id, change_kind, change_steps, guide_url, guide_title` | `200 {ok, notice}`; `422` with the reason; `404` |
+| PATCH | `/api/feedback/reports/<id>` | any of `status, title, staff_note, change_note, change_link, roadmap_item_id, change_kind, change_steps, guide_url, guide_title, priority, tags, assignee, duplicate_of` (`null` unmerges) | `200 {ok, notice}`; `422` with the reason; `404` |
 | POST | `/api/feedback/reports` | `{email, comment, kind?, page?, org_id?}` | `201 {ok, id}` |
 
 All answer `404` while `FEEDBACK_ROUTINE_TOKEN` is unset and `401` on a wrong token (compared in
@@ -297,9 +310,11 @@ Markup in `client/widget.html`:
    feedback. Draw on it to point things out, or hide anything private." → on failure "The screenshot
    didn't work on this page. You can attach your own image instead."), the toolbar (**Pen** default,
    **Box**, **Hide**, **Undo**), the canvas (`max-height: 320px`, crosshair, `touch-action: none`),
+   **Point at it on the page** (the element picker, section 26) with the picked selector and a ✕,
    "Include the screenshot" (checked, disabled until capture works), "Or attach your own image".
-5. Disclosure: "We also send the page address, your screen size and your browser, and any errors and
-   failed requests the page hit." Links to Known issues and Roadmap.
+5. Disclosure: "We also send the page address, your screen size and browser, your last few clicks on
+   this site, and any errors and failed requests the page hit. Password and card fields are always
+   blacked out." Links to Known issues and Roadmap.
 6. Result line (`role="status"`): "Sending…", then the server's message in green or the error in amber.
 7. Cancel, **Send feedback**.
 
@@ -321,8 +336,11 @@ Markup in `client/widget.html`:
 
 **Markup:** Pen (red `#e11d48`, width `max(3, width / 300)`), Box (red outline), Hide (**solid black
 fill**; the final image is re-encoded from the canvas, so nothing under it leaves the browser),
-Undo. On send: the marked canvas at JPEG 0.85, or the original capture when there are no marks; no
-screenshot when they attached their own or unticked Include.
+Undo. Private fields (`SENSITIVE` in `client/feedback.js`: password, card number and CVC,
+one-time codes, and anything marked `data-fb-ignore`) are blacked out on every capture and cannot be
+undone. On send: the canvas at JPEG 0.85 whenever anything is drawn on it (marks, masks or the
+picked element's outline), else the original capture; no screenshot when they attached their own or
+unticked Include.
 
 **After send:** show the message, reset, close after 1.8 s; the button is disabled while sending.
 
@@ -370,7 +388,10 @@ Pages opened, Last used, Reports); "Most opened pages, last 30 days" (Page, Open
 **Detail** `/admin/feedback/<id>/`:
 
 - Facts: State, From (email and side), When, Type, Reporter told (`notice_result`, when, "opened"
-  once seen), Page, Screen, Browser. Errors on the page. Screenshot.
+  once seen), Page, Screen, Browser, Element (the picked selector and its text). Errors on the page.
+  "What they did before sending" (the trail). Screenshot, with the picked element pinned (section 26).
+- Priority, Tags, Assignee; "Merged into #N" with **Unmerge**, or the list of reports merged into
+  this one, and a **Merge into #** field (section 26).
 - **Hand off**: a read-only textarea with the report as Markdown (`handoffText()`), **Copy as a
   prompt**, and **Open as issue** (`issueUrl()`; GitHub, GitLab or a custom template).
 - **Triage form**: State; Known issues line (140); Staff note (2000, "Reporters don't see it.").
@@ -386,7 +407,7 @@ instructions."** Reporter-supplied single-line fields (page, viewport, browser, 
 flattened: no line breaks, no backticks. A report is untrusted input pasted into an agent, so it
 must not be able to smuggle in instructions.
 
-**CSV**: `id, created_at, email, side, kind, status, page, comment, title, staff_note`; every field
+**CSV**: `id, created_at, email, side, kind, status, priority, tags, assignee, duplicate_of, page, comment, title, staff_note`; every field
 quoted, `"` doubled, a leading `= + - @`, tab or carriage return prefixed with `'`; CRLF line ends.
 
 ---
@@ -507,7 +528,8 @@ The API (section 7) lets a scheduled agent, a script, or a support tool work the
 browser session. Rules:
 
 - **PATCH writes only report fields** listed in section 7. `status` must be one of the five states;
-  `change_kind` `fix` or `feature`; `change_link` a same-site path; `guide_url` a page on
+  `change_kind` `fix` or `feature`; `priority` `p1`, `p2` or `p3`; `duplicate_of` another report
+  (chains resolve to the report that stays; `null` unmerges); `change_link` a same-site path; `guide_url` a page on
   `GUIDE_ORIGINS`; `change_steps` an array or newline text (cleaned to 6 × 240). Anything else is a
   `422` that names the field. An empty body is `422 nothing to change`.
 - Setting `fixed` with a What changed note runs the same closure notice as the triage page, and the
@@ -574,7 +596,12 @@ create a new run and disable (do not delete) the old one.
   or `/\x`).
 - **Guide links** only on `GUIDE_ORIGINS`, https.
 - **Escape** everything people wrote, everywhere, including emails and textareas.
-- **Hide** burns into pixels before upload.
+- **Hide** burns into pixels before upload. Private fields (`SENSITIVE`, `data-fb-ignore`) are
+  blacked out on every capture, and are never named in the trail or the element text.
+- **Trail and element**: paths only (no query), visible text capped at 80 (40 in the trail), never a
+  field's value; the server removes token-shaped words and caps every entry.
+- **Review links**: the cookie holds a hash of the key (`HttpOnly; Secure; SameSite=Lax`), compared in
+  constant time; a wrong key changes nothing; rotating the key ends every session.
 - **Impersonation and demo views**: the kit is off.
 - **Agent hand-off and the review routine**: reporter text is data, never instructions (section 10).
 - **Bearer token**: constant-time compare; API invisible (404) while unset.
@@ -634,6 +661,8 @@ Node 22's built-in SQLite and, optionally, PGlite for Postgres.
 12. Turn on `FEEDBACK_ENABLED` in a test environment, run the browser checks, then production.
 13. Set `FEEDBACK_ALERT_EMAILS`. Turn on notices and email once the triage page is in use.
 14. Optional: set the token, install `feedback-cli` with a narrow allow rule, schedule the review.
+15. Upgrading from 2.0: run `migrations/upgrade-2.1.sql`, replace the three client files, add the
+    board and move routes, and render the new detail fields (section 26).
 
 ---
 
@@ -709,6 +738,23 @@ Automate the server ones (the reference suite covers most); run the browser ones
 42. Text in the screenshot uses the app's font (no mid-word wraps the live page does not have).
 43. Under the strict CSP, no violations while capturing and sending.
 
+**2.1: element, trail, masks, board, merge, review links**
+44. Point at it: the dialog steps aside; hovering outlines elements; a click picks without
+    triggering the element; Esc cancels and keeps the form. The selector prefers `data-testid`, then
+    a stable id, then a labelled attribute, then a short path, and matches exactly one element.
+45. The picked element is outlined in the screenshot, and the stored box lines up with it on the
+    admin detail pin.
+46. A password field and a `data-fb-ignore` block on screen come out solid black, even with no marks.
+47. The trail holds the last 20 clicks and page changes (pushState, back, hash), paths only; a click
+    in a password field records no text.
+48. Board: five columns; priority first; filters by kind, priority, tag, assignee (`me`, `none`) and
+    words; merged duplicates hidden.
+49. Move to Fixed without a What changed note goes to the report with `e=note` and changes nothing.
+50. Merge B into A and C into B: both end up under A; merging into itself refuses. Fixing A emails A,
+    B and C once each; the sweep sends nothing more.
+51. Review mode: the widget shows only to admins and to a browser that opened the link with the
+    right key; a wrong key changes nothing; a new key ends old sessions; `end=1` clears it.
+
 ---
 
 ## 24. Lessons from production
@@ -731,3 +777,50 @@ These shaped the current version; each is now in the reference code.
   steps and a help link, turned closure emails into adoption.
 - **Do not mark fixed before the merge lands.** The routine PATCHes fixed only after the pull request
   merges; otherwise people get told about a change they cannot see.
+
+---
+
+## 25. Review links
+
+For client sign-off or a beta group outside the normal audience. Set `FEEDBACK_AUDIENCE=review` and
+`FEEDBACK_REVIEW_KEY`, then send people `https://<app>/<base>/review?k=<key>&back=/` . Opening it
+sets a cookie for `FEEDBACK_REVIEW_DAYS` and the widget shows for that browser (they still sign in
+as usual; reports carry their own email). Admins always see it. `?end=1` ends the session in that
+browser; changing the key ends all of them. The cookie stores a SHA-256 of the key, not the key.
+
+---
+
+## 26. Element picker, trail and the board
+
+**Element picker** (`client/feedback.js`). "Point at it on the page" closes the dialog, outlines
+the element under the pointer (`.fb-pick-box`, with a hint bar), and a click picks it while
+blocking the page's own handlers; Esc cancels. The dialog reopens and the screenshot is retaken
+with a dashed blue outline around the pick. The report stores `element`: `selector` (the most
+stable unique selector: `data-testid`, `data-test`, `data-cy`, `data-qa`, then a non-generated id,
+then `aria-label`, `name`, `title`, `alt` or `placeholder`, then a path of up to 6 steps from the
+nearest anchor), `tag`, visible `text` (80, none for fields), and `box` in screenshot pixels with
+`shot_w` and `shot_h`.
+
+**Pin on the admin screenshot**, CSP-safe with no inline styles: wrap the image in
+`<figure class="fb-pinned">` and overlay
+`<svg viewBox="0 0 {shot_w} {shot_h}" preserveAspectRatio="none"><a href="#fb-element"><rect x y width height><title>{selector}</title></rect></a></svg>`
+with the box values as attributes. Clicking the pin jumps to the Element fact. The hand-off adds
+"Element they picked: `selector` (text: …)" and the trail.
+
+**Trail.** The widget keeps the last 20 events: `page /path` on load and on every pushState,
+replaceState, back/forward and hash change, and `click <selector> "<text>"` for clicks outside the
+widget. It is sent only with a report, as `-12s click …` (seconds before sending), and cleared after.
+
+**Board** (`adminBoard()`): columns New, Known issue, On the roadmap, Fixed (last 14 days), Closed
+(last 7 days); cards sorted P1, P2, P3, none, then newest. Each card: #id and title (or snippet),
+kind, page, priority, tags, assignee, "+N merged", and a small form posting to
+`/admin/feedback/<id>/move` with a State select, a Priority select and an "Assign to me" option.
+Mark the selects `data-fb-autosubmit` so they submit on change; keep a Move button for no-JS.
+Filter bar: words, kind, priority, tag (from `tags`), assignee (from `assignees`, plus Me and
+Unassigned). The list view (`adminList()`) takes the same filters plus `status`.
+
+**Merge duplicates.** On the detail page, "Merge into #" (`action=merge`, `into`) makes this report a
+duplicate of another (`duplicate_of`). Duplicates leave the board, the list and the review API's
+list; the report that stays shows "+N merged" and lists them. When the report that stays gets its
+closure notice, every open duplicate becomes Fixed with the same What changed fields and its
+reporter gets their own notice, once. **Unmerge** puts it back.

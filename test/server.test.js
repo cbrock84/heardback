@@ -256,3 +256,98 @@ test('usage counts and retention', async () => {
   ctx.config.FEEDBACK_SHOT_RETENTION_DAYS = '0';
   assert.equal((await s.purgeRetention(ctx)).shots, 0);
 });
+
+test('send: stores the picked element and the trail', async () => {
+  const el = { selector: '[data-testid="pay"]', tag: 'button', text: 'Pay', box: { x: 5, y: 6, w: 70, h: 30 }, shot_w: 1440, shot_h: 900 };
+  const out = await s.takeReport(ctx, sendReq({ comment: 'Pay does nothing', element: JSON.stringify(el), trail: JSON.stringify(['-4s page /cart', '-1s click [data-testid="pay"] "Pay"']) }), await v(ana));
+  const d = await s.adminDetail(ctx, out.json.id);
+  assert.deepEqual(d.element, el);
+  assert.deepEqual(d.trail, ['-4s page /cart', '-1s click [data-testid="pay"] "Pay"']);
+  assert.match(d.handoff, /Element they picked: `\[data-testid="pay"\]`/);
+  const api = (await s.routineGet(ctx, out.json.id)).json;
+  assert.equal(api.element.selector, '[data-testid="pay"]');
+  assert.equal(api.trail.length, 2);
+});
+
+const post = (path, fields) => { const fd = new FormData(); for (const [k, val] of Object.entries(fields)) fd.set(k, val); return new Request(`${ORIGIN}${path}`, { method: 'POST', body: fd }); };
+
+test('board: columns, priority order, filters and search', async () => {
+  const a = await newReport('Export is slow'), b = await newReport('Login loops', { ...ana, email: 'bob@example.com' }), c = await newReport('Dark mode please');
+  await s.adminSave(ctx, post(`/admin/feedback/${b}/`, { status: 'known', priority: 'p1', tags: 'Auth, login', assignee: 'Admin@Example.com' }), 'admin@example.com', b);
+  await s.adminMove(ctx, post(`/admin/feedback/${c}/move`, { status: 'new', priority: 'p2' }), 'admin@example.com', c);
+  const board = await s.adminBoard(ctx);
+  assert.deepEqual(board.columns.map(col => col.status), ['new', 'known', 'planned', 'fixed', 'closed']);
+  assert.deepEqual(board.columns[0].cards.map(x => x.id), [c, a], 'p2 before no priority');
+  assert.deepEqual(board.columns[1].cards[0].tags, ['auth', 'login']);
+  assert.equal(board.columns[1].cards[0].assignee, 'admin@example.com');
+  assert.deepEqual(board.tags, ['auth', 'login']);
+  assert.deepEqual((await s.adminBoard(ctx, { tag: 'auth' })).columns.flatMap(col => col.cards).map(x => x.id), [b]);
+  assert.deepEqual((await s.adminBoard(ctx, { assignee: 'me' }, 'admin@example.com')).columns.flatMap(col => col.cards).map(x => x.id), [b]);
+  assert.deepEqual((await s.adminBoard(ctx, { assignee: 'none' })).columns.flatMap(col => col.cards).map(x => x.id).sort(), [a, c].sort());
+  assert.deepEqual((await s.adminList(ctx, { q: 'EXPORT slow' })).rows.map(x => x.id), [a]);
+  assert.deepEqual((await s.adminList(ctx, { q: 'bob@' })).rows.map(x => x.id), [b]);
+  assert.deepEqual((await s.adminList(ctx, { q: '100%_' })).rows, [], 'LIKE wildcards are literal');
+  assert.deepEqual((await s.adminList(ctx, { priority: 'p1' })).rows.map(x => x.id), [b]);
+});
+
+test('board move: fixed without a note goes to the report; with one, the notice goes', async () => {
+  const id = await newReport();
+  const res = await s.adminMove(ctx, post(`/admin/feedback/${id}/move`, { status: 'fixed', back: '//evil.example' }), 'admin@example.com', id);
+  assert.equal(res.redirect, `/admin/feedback/${id}/?e=note`);
+  assert.equal((await ctx.db.first('SELECT status FROM feedback WHERE id = ?', [id])).status, 'new');
+  await ctx.db.run("UPDATE feedback SET change_note = 'Fixed it' WHERE id = ?", [id]);
+  sent.length = 0;
+  const ok = await s.adminMove(ctx, post(`/admin/feedback/${id}/move`, { status: 'fixed', back: '//evil.example' }), 'admin@example.com', id);
+  assert.equal(ok.redirect, '/admin/feedback/board/', 'open-redirect guard');
+  assert.equal(sent.filter(m => m.to === 'ana@example.com').length, 1);
+});
+
+test('merge: duplicates hide from the board and hear back with the report that stays', async () => {
+  const a = await newReport('Export broken'), b = await newReport('CSV export fails', { ...ana, email: 'bob@example.com' }), c = await newReport('Export?', { ...ana, email: 'cy@example.com' });
+  const m1 = await s.adminSave(ctx, post(`/admin/feedback/${b}/`, { action: 'merge', into: String(a) }), 'admin@example.com', b);
+  assert.equal(m1.redirect, `/admin/feedback/${a}/?merged=${b}`);
+  await s.routinePatch(ctx, c, { duplicate_of: b }); // chain resolves to a
+  assert.equal((await ctx.db.first('SELECT duplicate_of FROM feedback WHERE id = ?', [c])).duplicate_of, a);
+  assert.equal((await s.adminSave(ctx, post(`/admin/feedback/${a}/`, { action: 'merge', into: String(a) }), 'admin@example.com', a)).redirect, `/admin/feedback/${a}/?e=merge`);
+  assert.deepEqual((await s.adminBoard(ctx)).columns[0].cards.map(x => x.id), [a]);
+  assert.equal((await s.adminBoard(ctx)).columns[0].cards[0].dupes, 2);
+  assert.deepEqual((await s.adminDetail(ctx, a)).duplicates.map(d => d.id), [b, c]);
+  assert.equal((await s.routineList(ctx, 'new')).json.length, 1, 'review API skips duplicates');
+  sent.length = 0;
+  await s.routinePatch(ctx, a, { status: 'fixed', change_note: 'Export works again.', change_kind: 'fix' });
+  assert.deepEqual(sent.map(m => m.to).sort(), ['ana@example.com', 'bob@example.com', 'cy@example.com']);
+  assert.match(sent.find(m => m.to === 'bob@example.com').subject, new RegExp(`feedback #${b}`));
+  assert.equal((await s.sweep(ctx)).notices, 0);
+  assert.equal(sent.length, 3, 'once each');
+});
+
+test('unmerge and API fields: priority, tags, assignee', async () => {
+  const a = await newReport(), b = await newReport('dup');
+  await s.routinePatch(ctx, b, { duplicate_of: a });
+  await s.adminSave(ctx, post(`/admin/feedback/${b}/`, { action: 'unmerge' }), 'admin@example.com', b);
+  assert.equal((await ctx.db.first('SELECT duplicate_of FROM feedback WHERE id = ?', [b])).duplicate_of, null);
+  assert.equal((await s.routinePatch(ctx, a, { priority: 'p9' })).status, 422);
+  await s.routinePatch(ctx, a, { priority: 'p1', tags: ['Billing', 'billing', 'UI'], assignee: 'Dev@Example.com' });
+  const row = (await s.routineGet(ctx, a)).json;
+  assert.equal(row.priority, 'p1'); assert.deepEqual(row.tags, ['billing', 'ui']); assert.equal(row.assignee, 'dev@example.com');
+  assert.match((await s.csv(ctx)).body, /"p1","billing,ui","dev@example.com"/);
+});
+
+test('review links: widget only for admins and people with the link', async () => {
+  ctx.config.FEEDBACK_AUDIENCE = 'review'; ctx.config.FEEDBACK_REVIEW_KEY = 'client-review-2026';
+  const req = cookie => ({ who: ana, headers: new Headers(cookie ? { cookie } : {}) });
+  assert.equal(await s.viewer(ctx, req()), null);
+  assert.ok(await s.viewer(ctx, { who: { ...ana, isAdmin: true }, headers: new Headers() }));
+  const wrong = await s.startReview(ctx, new Request(`${ORIGIN}/feedback/review?k=nope&back=/x`));
+  assert.equal(wrong.redirect, '/x'); assert.equal(wrong.headers, undefined);
+  const ok = await s.startReview(ctx, new Request(`${ORIGIN}/feedback/review?k=client-review-2026&back=//evil.example`));
+  assert.equal(ok.redirect, '/');
+  const cookie = ok.headers['set-cookie'];
+  assert.match(cookie, /^fb_review=[0-9a-f]{64}; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=1209600$/);
+  assert.doesNotMatch(cookie, /client-review-2026/);
+  assert.ok(await s.viewer(ctx, req(`a=1; ${cookie.split(';')[0]}`)));
+  ctx.config.FEEDBACK_REVIEW_KEY = 'rotated';
+  assert.equal(await s.viewer(ctx, req(cookie.split(';')[0])), null, 'a new key ends old sessions');
+  const end = await s.startReview(ctx, new Request(`${ORIGIN}/feedback/review?end=1`));
+  assert.match(end.headers['set-cookie'], /Max-Age=0/);
+});

@@ -10,10 +10,15 @@ triages it, and when the fix or feature goes live, the reporter gets one email a
 ## What you get
 
 - **Capture**: one-click screenshot of what is on screen, with Pen, Box and Hide (solid redaction),
-  or an image of their own. Page address with tokens removed, screen size, browser, recent script
-  errors and failed requests.
-- **Triage**: an admin list and detail view, a copy-as-prompt button for coding agents, one-click
-  issues in GitHub, GitLab or any tracker, a private staff note, and CSV export.
+  or an image of their own. Password and card fields are always blacked out. Page address with
+  tokens removed, screen size, browser, recent script errors and failed requests, and the last few
+  clicks and page changes.
+- **Point at it**: people click the exact element they mean; the report keeps a stable selector and
+  pins it on the screenshot.
+- **Triage**: a board and a filterable list, priority, tags, assignee, merging of duplicates, a
+  detail view, a copy-as-prompt button for coding agents, one-click issues in GitHub, GitLab or any
+  tracker, a private staff note, and CSV export.
+- **Review links**: show the widget only to admins and people with a link, for client sign-off.
 - **Known issues and Roadmap**: public pages so people do not report the same thing twice, and a
   roadmap where shipping an item notifies everyone linked to it.
 - **Closure notice**: a "fixed" email that says whether it was a fix or a new feature, with optional
@@ -43,7 +48,8 @@ test/        node:test suites (SQLite and Postgres)
 
 ## Quick start
 
-1. Run the migration for your database (`migrations/sqlite.sql` or `migrations/postgres.sql`).
+1. Run the migration for your database (`migrations/sqlite.sql` or `migrations/postgres.sql`). Upgrading
+   from 2.0: run `migrations/upgrade-2.1.sql`.
 2. Build a `ctx` object from your app's database, file storage, auth, email and error log. See
    `examples/` and section 3 of the guide.
 3. Route the endpoints in section 7 of the guide to the handlers in `server/feedback-server.js`.
