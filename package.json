@@ -1,0 +1,14 @@
+{
+  "name": "heardback",
+  "version": "2.0.0",
+  "description": "In-app feedback with screenshots, triage, and a fixed email that closes the loop with the reporter.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.5" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "keywords": ["feedback", "bug-report", "screenshot", "triage", "changelog", "close-the-loop"]
+}

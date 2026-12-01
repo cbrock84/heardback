@@ -1,0 +1,505 @@
+// feedback-server.js: framework-neutral reference implementation. Port it to the host's
+// language and framework; keep the behavior, limits and wording.
+//
+// ctx = { db, files, auth, email, errors?, config, background? }
+//   db.all(sql, params) -> rows        db.first(sql, params) -> row | null
+//   db.run(sql, params) -> { changes } db.insert(sql, params) -> new id
+//   files.put(key, bytes, type)        files.get(key) -> { body, contentType } | null    files.delete(key)
+//   auth.viewer(request) -> { email, userId?, name?, orgId?, isAdmin, impersonating? } | null
+//   email.send({ to, subject, html, text }) -> true when accepted
+//   errors.note({ source, ref, message })   optional internal error log
+//   errors.track({ name, message, where })  optional third-party tracker (never identity)
+//   background(promise)                     optional: run after the response (waitUntil)
+// SQL uses "?" placeholders and ISO-8601 UTC text timestamps computed here, so it runs
+// unchanged on SQLite, Postgres (adapter converts ? to $n) and MySQL.
+//
+// Handlers return { status, json } | { status, redirect } | { status, body, headers } | page data.
+
+import {
+  KINDS, KIND_SHORT, STATES, BUCKETS, LIMITS, isKind, isStatus, esc, str, cleanPage, viewShape, cleanChangeLink,
+  safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, sniffImage, EXT, snippet, csv as toCsv,
+  handoffText, issueUrl, firstName, timingSafeEqual,
+} from './feedback-core.js';
+
+export const SHOWN = 'shown in the app';
+const iso = (ms = Date.now()) => new Date(ms).toISOString();
+const daysAgo = d => iso(Date.now() - d * 864e5);
+const today = () => iso().slice(0, 10);
+const on = (ctx, k) => ctx.config[k] === true || ctx.config[k] === 'true' || ctx.config[k] === '1';
+const list = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
+const num = (ctx, k, d) => (ctx.config[k] === undefined || ctx.config[k] === '' ? d : Number(ctx.config[k]));
+const later = (ctx, p) => (ctx.background ? ctx.background(p.catch(() => {})) : p.catch(() => {}));
+const appName = ctx => ctx.config.APP_NAME || 'the app';
+const isFile = f => f && typeof f === 'object' && typeof f.arrayBuffer === 'function' && f.size > 0;
+
+export const feedbackOn = ctx => on(ctx, 'FEEDBACK_ENABLED');
+export const noticesOn = ctx => feedbackOn(ctx) && on(ctx, 'FEEDBACK_FIXED_NOTICES_ENABLED');
+const base = (ctx, side) => (side === 'staff' && ctx.config.STAFF_BASE ? ctx.config.STAFF_BASE : ctx.config.FEEDBACK_BASE || '/feedback');
+
+// ---- Who sees the kit ----
+
+/** { email, userId, name, side, orgId, isAdmin } or null. Null when off, signed out, outside the audience, or viewing as someone else. */
+export async function viewer(ctx, request) {
+  if (!feedbackOn(ctx)) return null;
+  const v = await ctx.auth.viewer(request).catch(() => null);
+  if (!v?.email || v.impersonating) return null;
+  const email = String(v.email).trim().toLowerCase();
+  const mode = ctx.config.FEEDBACK_AUDIENCE || 'all';
+  if (mode === 'admins' && !v.isAdmin) return null;
+  if (mode === 'allowlist' && !v.isAdmin) {
+    const inDomain = list(ctx.config.FEEDBACK_DOMAINS).map(s => s.toLowerCase()).includes(email.split('@')[1]);
+    const inOrg = on(ctx, 'FEEDBACK_ORGS_ENABLED') && v.orgId && await ctx.db.first('SELECT 1 AS y FROM feedback_orgs WHERE org_id = ?', [String(v.orgId)]);
+    if (!inDomain && !inOrg) return null;
+  }
+  return { ...v, email, side: v.side || 'app' };
+}
+
+/** Same-origin check for every reporter POST. Frameworks with their own CSRF protection may replace it. */
+export function sameOrigin(request) {
+  const origin = request.headers.get('origin');
+  try { return !!origin && origin === new URL(request.url).origin; } catch { return false; }
+}
+
+// ---- Per full page ----
+
+export async function stripData(ctx, v, currentUrl) {
+  const fixed = noticesOn(ctx) ? await ctx.db.all(
+    "SELECT id FROM feedback WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL ORDER BY id LIMIT 20", [v.email]) : [];
+  const hidden = !!await ctx.db.first('SELECT 1 AS y FROM feedback_strip_hidden WHERE email = ? AND hidden_until > ?', [v.email, iso()]);
+  const u = new URL(currentUrl);
+  return { showStrip: !['false', '0', false].includes(ctx.config.FEEDBACK_STRIP_ENABLED) && !hidden, fixedIds: fixed.map(r => r.id), back: cleanPage(u.pathname + u.search) };
+}
+
+export async function countView(ctx, v, path) {
+  await ctx.db.run(`INSERT INTO feedback_views (day, email, side, path, n) VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT (day, email, path) DO UPDATE SET n = feedback_views.n + 1`, [today(), v.email, viewShape(path).startsWith('/admin') ? 'staff' : v.side, viewShape(path)]);
+}
+
+// ---- POST <base>/send ----
+
+export async function takeReport(ctx, request, v) {
+  if (!sameOrigin(request)) return { status: 403, json: { ok: false, error: 'That didn’t come through. Try again.' } };
+  let f;
+  try { f = await request.formData(); } catch { return { status: 400, json: { ok: false, error: 'That didn’t come through. Try again.' } }; }
+  const comment = str(f.get('comment'), LIMITS.COMMENT);
+  if (!comment) return { status: 422, json: { ok: false, error: 'Write a few words about it first.' } };
+  const kind = isKind(f.get('kind')) ? f.get('kind') : 'problem';
+  const page = cleanPage(f.get('page'));
+  // Their own image wins over the screenshot; an unticked screenshot is never sent by the client.
+  const own = f.get('image'), shot = f.get('shot');
+  const file = isFile(own) ? own : isFile(shot) ? shot : null;
+  let bytes = null, type = null;
+  if (file) {
+    if (file.size > LIMITS.SHOT_BYTES) return { status: 422, json: { ok: false, error: 'The image must be a PNG, JPEG or WebP under 5 MB.' } };
+    bytes = new Uint8Array(await file.arrayBuffer());
+    type = sniffImage(bytes);
+    if (!type) return { status: 422, json: { ok: false, error: 'The image must be a PNG, JPEG or WebP under 5 MB.' } };
+  }
+  const errs = cleanErrors(f.get('errors'));
+  const agent = str(f.get('agent'), 300) || str(request.headers.get('user-agent'), 300) || null;
+  const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, user_id, side, org_id, kind, page, comment, viewport, agent, errors)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, page.startsWith('/admin') ? 'staff' : v.side || 'app',
+    v.orgId ?? null, kind, page, comment, str(f.get('viewport'), 40) || null, agent, errs.length ? JSON.stringify(errs) : null]);
+  let note = '';
+  if (bytes) {
+    // Keys carry the org, so deleting a workspace can purge its screenshots by prefix.
+    const key = `feedback/${v.orgId ?? 'none'}/${id}-shot.${EXT[type]}`;
+    try {
+      await ctx.files.put(key, bytes, type);
+      await ctx.db.run('UPDATE feedback SET shot_key = ? WHERE id = ?', [key, id]);
+    } catch { note = ' The image could not be saved.'; }
+  }
+  later(ctx, alertAdmins(ctx, id));
+  return { status: 200, json: { ok: true, id, message: `Thanks. Your feedback is #${id}.${note}` } };
+}
+
+// ---- POST <base>/error ----
+
+const errorBudget = new Map(); // email -> { minute, n }: at most 10 per person per minute on top of the client's 3 per page
+export async function takeError(ctx, request, v) {
+  if (!sameOrigin(request)) return { status: 403, json: { ok: false } };
+  let e;
+  try { e = await request.json(); } catch { return { status: 400, json: { ok: false } }; }
+  const message = str(e?.message, 300);
+  if (!message) return { status: 422, json: { ok: false } };
+  const minute = Math.floor(Date.now() / 6e4), b = errorBudget.get(v.email);
+  if (b?.minute === minute && b.n >= 10) return { status: 200, json: { ok: true } };
+  errorBudget.set(v.email, { minute, n: b?.minute === minute ? b.n + 1 : 1 });
+  const source = str(e.source, 200).replace(/^https?:\/\/[^/]+/, '').split('?')[0];
+  const where = [source, e.line ? `line ${Number(e.line) || 0}` : ''].filter(Boolean).join(' ');
+  const page = viewShape(e.page);
+  const ref = `${page} ${message}`.slice(0, 200);
+  const text = `${message}${where ? ` (${where})` : ''} on ${page}, seen by ${v.email}`;
+  if (ctx.errors?.note) await ctx.errors.note({ source: 'browser error', ref, message: text });
+  else await ctx.db.run(`INSERT INTO feedback_errors (ref, message, count, first_seen, last_seen) VALUES (?, ?, 1, ?, ?)
+    ON CONFLICT (ref) DO UPDATE SET count = feedback_errors.count + 1, message = excluded.message, last_seen = excluded.last_seen, resolved_at = NULL`, [ref, text, iso(), iso()]);
+  // Third-party tracker: message, script and page shape only, never who.
+  if (on(ctx, 'ERROR_TRACKER_ENABLED') && ctx.errors?.track) await ctx.errors.track({ name: 'BrowserError', message: `${message}${where ? ` (${where})` : ''}`, where: page });
+  return { status: 200, json: { ok: true } };
+}
+
+// ---- POST <base>/hide ----
+
+export async function hideStrip(ctx, request, v) {
+  if (!sameOrigin(request)) return { status: 403, json: { ok: false } };
+  const f = await request.formData();
+  if (f.get('what') === 'fixed') await ctx.db.run("UPDATE feedback SET seen_at = ? WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL", [iso(), v.email]);
+  else await ctx.db.run(`INSERT INTO feedback_strip_hidden (email, hidden_until) VALUES (?, ?)
+    ON CONFLICT (email) DO UPDATE SET hidden_until = excluded.hidden_until`, [v.email, iso(Date.now() + LIMITS.HIDE_DAYS * 864e5)]);
+  return { status: 303, redirect: safeBack(f.get('back')) };
+}
+
+// ---- Reporter pages ----
+
+export async function knownData(ctx) {
+  const rows = await ctx.db.all(`SELECT id, status, title, comment, page FROM feedback
+    WHERE status IN ('known', 'planned') OR (status = 'fixed' AND updated_at > ?) ORDER BY id DESC LIMIT 200`, [daysAgo(LIMITS.FIXED_LISTED_DAYS)]);
+  const line = r => ({ id: r.id, text: r.title || snippet(r.comment, 140), page: String(r.page || '').split('?')[0] });
+  return { known: rows.filter(r => r.status !== 'fixed').map(line), fixed: rows.filter(r => r.status === 'fixed').map(line) };
+}
+
+export async function roadmapData(ctx, v) {
+  const rows = await ctx.db.all(`SELECT id, title, description, bucket, audience, area, shipped_at FROM roadmap_items
+    WHERE bucket != 'shipped' OR shipped_at > ? ORDER BY sort, id DESC`, [daysAgo(30)]);
+  const mine = rows.filter(r => r.audience === 'all' || v?.isAdmin);
+  return Object.fromEntries(Object.keys(BUCKETS).map(b => [b, mine.filter(r => r.bucket === b)]));
+}
+
+export const mineList = (ctx, v) => ctx.db.all('SELECT id, status, page, comment, created_at FROM feedback WHERE email = ? ORDER BY id DESC LIMIT 200', [v.email]);
+
+/** One report for its reporter: page data, image bytes (part 'shot' | 'after'), or null (render 404, never 403). */
+export async function mineOne(ctx, v, id, part = '') {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ? AND email = ?', [Number(id), v.email]);
+  if (!r) return null;
+  if (part) return image(ctx, part === 'shot' ? r.shot_key : r.after_shot_key);
+  if (r.status === 'fixed' && r.notified_at && !r.seen_at) await ctx.db.run('UPDATE feedback SET seen_at = ? WHERE id = ?', [iso(), r.id]);
+  return {
+    report: r,
+    thanks: r.status === 'fixed' ? `Thank you for your feedback and your attention to detail. Please keep it coming: anything you notice, big or small, helps us make ${appName(ctx)} better.` : '',
+    seeIt: r.change_link || r.page,
+    steps: parseSteps(r.change_steps),
+    shots: [r.shot_key && ['What you saw', 'shot'], r.after_shot_key && ['Now', 'after']].filter(Boolean),
+  };
+}
+
+/** Image response with the safe headers. Stored types other than the three images are served as bytes, never rendered. */
+export async function image(ctx, key) {
+  const obj = key ? await ctx.files.get(key).catch(() => null) : null;
+  if (!obj) return { status: 404, body: 'No screenshot.', headers: { 'content-type': 'text/plain; charset=utf-8' } };
+  const type = EXT[obj.contentType] ? obj.contentType : 'application/octet-stream';
+  return { status: 200, body: obj.body, headers: { 'content-type': type, 'content-security-policy': "sandbox; default-src 'none'", 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } };
+}
+
+const parseSteps = raw => { try { return cleanSteps(JSON.parse(raw || '[]')); } catch { return cleanSteps(raw); } };
+
+// ---- New-report alert to admins ----
+
+/**
+ * One email per new report to FEEDBACK_ALERT_EMAILS. Claimed first (alerted_at), so two workers
+ * never both send; released when no address accepted it, so the sweep tries again.
+ */
+export async function alertAdmins(ctx, id) {
+  const to = list(ctx.config.FEEDBACK_ALERT_EMAILS);
+  if (!to.length || !feedbackOn(ctx)) return false;
+  const claimed = await ctx.db.run('UPDATE feedback SET alerted_at = ? WHERE id = ? AND alerted_at IS NULL', [iso(), id]);
+  if (!claimed.changes) return false;
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [id]);
+  let sent = 0;
+  for (const addr of to) if (await ctx.email.send({ ...newReportEmail(ctx, r), to: addr }).catch(() => false)) sent++;
+  if (!sent) await ctx.db.run('UPDATE feedback SET alerted_at = NULL WHERE id = ?', [id]);
+  return sent > 0;
+}
+
+// ---- Closure notices ----
+
+const DUE = "status = 'fixed' AND change_note IS NOT NULL AND change_note != '' AND notified_at IS NULL";
+
+/**
+ * The closure notice. Due when fixed, with a What changed note, never noticed. The claim is one
+ * UPDATE guarded by the due condition, so the in-app line shows from that moment and the email
+ * goes once, ever, even when the triage page, the API and the cron race.
+ */
+export async function notifyFixed(ctx, id) {
+  if (!noticesOn(ctx)) return 'off';
+  const claimed = await ctx.db.run(`UPDATE feedback SET notified_at = ?, notice_result = ? WHERE id = ? AND ${DUE}`, [iso(), SHOWN, id]);
+  if (!claimed.changes) return 'nothing due';
+  if (!on(ctx, 'FEEDBACK_EMAIL_ENABLED')) return SHOWN;
+  return emailNotice(ctx, await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [id]));
+}
+
+async function emailNotice(ctx, r) {
+  const ok = await ctx.email.send(await fixedEmail(ctx, r)).catch(() => false);
+  const result = ok ? 'emailed' : 'email failed';
+  await ctx.db.run('UPDATE feedback SET notice_result = ? WHERE id = ?', [result, r.id]);
+  return result;
+}
+
+/** Cron, hourly or more often: due notices nobody sent, failed notice emails from the last day, alerts that never went. */
+export async function sweep(ctx) {
+  if (!feedbackOn(ctx)) return { skipped: 'off' };
+  let notices = 0, retried = 0, alerts = 0;
+  if (noticesOn(ctx)) {
+    for (const r of await ctx.db.all(`SELECT id FROM feedback WHERE ${DUE} ORDER BY id LIMIT ?`, [LIMITS.NOTICES_PER_TICK])) {
+      if (await notifyFixed(ctx, r.id) !== 'nothing due') notices++;
+    }
+    if (on(ctx, 'FEEDBACK_EMAIL_ENABLED')) {
+      for (const r of await ctx.db.all("SELECT * FROM feedback WHERE status = 'fixed' AND notice_result = 'email failed' AND notified_at > ? ORDER BY id LIMIT ?", [daysAgo(1), LIMITS.NOTICES_PER_TICK])) {
+        if (await emailNotice(ctx, r) === 'emailed') retried++;
+      }
+    }
+  }
+  const before = iso(Date.now() - LIMITS.ALERT_DELAY_MINUTES * 6e4);
+  for (const r of await ctx.db.all('SELECT id FROM feedback WHERE alerted_at IS NULL AND created_at < ? AND created_at > ? ORDER BY id LIMIT 20', [before, daysAgo(2)])) {
+    if (await alertAdmins(ctx, r.id)) alerts++;
+  }
+  return { notices, retried, alerts };
+}
+
+// ---- Retention (daily) ----
+
+/** Page counts older than 90 days; screenshots of reports fixed or closed longer ago than FEEDBACK_SHOT_RETENTION_DAYS (0 keeps them). */
+export async function purgeRetention(ctx) {
+  if (!feedbackOn(ctx)) return { skipped: 'off' };
+  const views = await ctx.db.run('DELETE FROM feedback_views WHERE day < ?', [daysAgo(LIMITS.VIEW_DAYS).slice(0, 10)]);
+  const keepDays = num(ctx, 'FEEDBACK_SHOT_RETENTION_DAYS', LIMITS.SHOT_RETENTION_DAYS);
+  let shots = 0;
+  if (keepDays > 0) {
+    const due = await ctx.db.all(`SELECT id, shot_key, after_shot_key FROM feedback WHERE status IN ('fixed', 'closed') AND updated_at < ?
+      AND shots_purged_at IS NULL AND (shot_key IS NOT NULL OR after_shot_key IS NOT NULL) ORDER BY id LIMIT 100`, [daysAgo(keepDays)]);
+    for (const r of due) {
+      let failed = 0;
+      for (const k of [r.shot_key, r.after_shot_key]) if (k) await ctx.files.delete(k).catch(() => { failed++; });
+      if (failed) continue; // left unmarked: the next run tries again
+      await ctx.db.run('UPDATE feedback SET shot_key = NULL, after_shot_key = NULL, shots_purged_at = ? WHERE id = ?', [iso(), r.id]);
+      shots++;
+    }
+  }
+  return { views: views.changes || 0, shots };
+}
+
+// ---- Admin ----
+
+export async function adminList(ctx, { status = '', kind = '' } = {}) {
+  status = isStatus(status) ? status : ''; kind = isKind(kind) ? kind : '';
+  const where = [status && 'status = ?', kind && 'kind = ?'].filter(Boolean);
+  const since = daysAgo(30).slice(0, 10);
+  const [rows, counts, testers, pages] = await Promise.all([
+    ctx.db.all(`SELECT id, created_at, email, side, kind, status, page, comment, shot_key FROM feedback${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 300`, [status, kind].filter(Boolean)),
+    ctx.db.all('SELECT status, COUNT(*) AS n FROM feedback GROUP BY status', []),
+    ctx.db.all(`SELECT v.email, COUNT(DISTINCT v.day) AS days, SUM(v.n) AS views, MAX(v.day) AS last_day,
+      (SELECT COUNT(*) FROM feedback f WHERE f.email = v.email) AS reports
+      FROM feedback_views v WHERE v.day >= ? GROUP BY v.email ORDER BY last_day DESC, views DESC LIMIT 200`, [since]),
+    ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 25', [since]),
+  ]);
+  return { rows, counts: Object.fromEntries(counts.map(c => [c.status, Number(c.n)])), testers, pages, status, kind };
+}
+
+const tracker = ctx => ({ provider: ctx.config.ISSUE_PROVIDER || 'github', repo: ctx.config.ISSUE_REPO || '', template: ctx.config.ISSUE_URL_TEMPLATE || '', host: ctx.config.ISSUE_HOST || '' });
+
+export async function adminDetail(ctx, id) {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [Number(id)]);
+  if (!r) return null;
+  const handoff = handoffText(r, { origin: ctx.config.APP_ORIGIN || '', repo: ctx.config.ISSUE_REPO || '' });
+  const roadmapItems = await ctx.db.all("SELECT id, title, bucket FROM roadmap_items WHERE bucket != 'shipped' ORDER BY id DESC LIMIT 200", []);
+  return { report: r, errors: cleanErrors(r.errors), steps: parseSteps(r.change_steps), handoff, issueUrl: issueUrl(tracker(ctx), r, handoff), roadmapItems, noticesOn: noticesOn(ctx) };
+}
+
+/** POST /admin/feedback/<id>/: the triage form. Fixed with a What changed note sends the notice once. */
+export async function adminSave(ctx, request, adminEmail, id) {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [Number(id)]);
+  if (!r) return null;
+  const f = await request.formData();
+  if (f.get('action') === 'roadmap') {
+    const ok = await addToRoadmap(ctx, r, f, adminEmail);
+    return { status: 303, redirect: `/admin/feedback/${r.id}/?${ok ? 'linked=1' : 'e=road'}` };
+  }
+  const status = isStatus(f.get('status')) ? f.get('status') : r.status;
+  let afterKey = r.after_shot_key, err = '';
+  const after = f.get('after');
+  if (isFile(after)) {
+    const bytes = new Uint8Array(await after.arrayBuffer()), type = after.size <= LIMITS.SHOT_BYTES ? sniffImage(bytes) : null;
+    if (!type) err = 'image';
+    else { afterKey = `feedback/${r.org_id ?? 'none'}/${r.id}-after.${EXT[type]}`; await ctx.files.put(afterKey, bytes, type); }
+  }
+  const kind = ['fix', 'feature'].includes(f.get('change_kind')) ? f.get('change_kind') : null;
+  const steps = cleanSteps(f.get('change_steps'));
+  await ctx.db.run(`UPDATE feedback SET status = ?, title = ?, staff_note = ?, change_note = ?, change_link = ?, after_shot_key = ?,
+    change_kind = ?, change_steps = ?, guide_url = ?, guide_title = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
+  [status, str(f.get('title'), LIMITS.TITLE) || null, str(f.get('staff_note'), LIMITS.STAFF_NOTE) || null, str(f.get('change_note'), LIMITS.CHANGE_NOTE) || null,
+    cleanChangeLink(f.get('change_link')), afterKey || null, kind, steps.length ? JSON.stringify(steps) : null,
+    cleanGuideUrl(f.get('guide_url'), list(ctx.config.GUIDE_ORIGINS)), str(f.get('guide_title'), LIMITS.GUIDE_TITLE) || null, adminEmail, iso(), r.id]);
+  const notice = status === 'fixed' ? await notifyFixed(ctx, r.id) : '';
+  const q = new URLSearchParams({ saved: '1', ...(notice && notice !== 'nothing due' ? { notice } : {}), ...(err ? { e: err } : {}) });
+  return { status: 303, redirect: `/admin/feedback/${r.id}/?${q}` };
+}
+
+async function addToRoadmap(ctx, r, f, adminEmail) {
+  let itemId = Number(f.get('road_item')) || 0;
+  if (itemId && !await ctx.db.first('SELECT 1 AS y FROM roadmap_items WHERE id = ?', [itemId])) itemId = 0;
+  if (!itemId) {
+    const title = str(f.get('road_title'), LIMITS.TITLE) || r.title || snippet(r.comment, LIMITS.TITLE);
+    if (title.length < 4) return 0;
+    const bucket = ['progress', 'next', 'later', 'considering'].includes(f.get('road_bucket')) ? f.get('road_bucket') : 'next';
+    itemId = await ctx.db.insert('INSERT INTO roadmap_items (title, description, bucket, audience, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [title, str(f.get('road_text'), 600) || null, bucket, f.get('road_audience') === 'admins' ? 'admins' : 'all', adminEmail, iso()]);
+  }
+  const item = await ctx.db.first('SELECT title FROM roadmap_items WHERE id = ?', [itemId]);
+  await ctx.db.run(`UPDATE feedback SET roadmap_item_id = ?, status = CASE WHEN status IN ('fixed', 'closed') THEN status ELSE 'planned' END,
+    title = COALESCE(title, ?), updated_by = ?, updated_at = ? WHERE id = ?`, [itemId, item.title, adminEmail, iso(), r.id]);
+  return itemId;
+}
+
+/** Mark a roadmap item shipped; every linked report not closed becomes fixed and hears back. */
+export async function shipRoadmapItem(ctx, itemId, { note, link } = {}, adminEmail) {
+  const item = await ctx.db.first('SELECT title FROM roadmap_items WHERE id = ?', [itemId]);
+  if (!item) return null;
+  const n = str(note, LIMITS.CHANGE_NOTE) || `${item.title}: this is now live.`, l = cleanChangeLink(link);
+  await ctx.db.run("UPDATE roadmap_items SET bucket = 'shipped', shipped_at = ?, shipped_note = ?, shipped_link = ?, updated_at = ? WHERE id = ?", [iso(), n, l, iso(), itemId]);
+  const linked = await ctx.db.all("SELECT id FROM feedback WHERE roadmap_item_id = ? AND status != 'closed'", [itemId]);
+  for (const r of linked) {
+    await ctx.db.run(`UPDATE feedback SET status = 'fixed', change_kind = COALESCE(change_kind, 'feature'), change_note = COALESCE(NULLIF(change_note, ''), ?),
+      change_link = COALESCE(NULLIF(change_link, ''), ?), updated_by = ?, updated_at = ? WHERE id = ?`, [n, l, adminEmail, iso(), r.id]);
+    await notifyFixed(ctx, r.id);
+  }
+  return { linked: linked.length };
+}
+
+export async function csv(ctx) {
+  const cols = ['id', 'created_at', 'email', 'side', 'kind', 'status', 'page', 'comment', 'title', 'staff_note'];
+  const rows = await ctx.db.all(`SELECT ${cols.join(', ')} FROM feedback ORDER BY id DESC LIMIT 5000`, []);
+  return { status: 200, body: toCsv([cols, ...rows.map(r => cols.map(c => r[c]))]),
+    headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="feedback.csv"', 'cache-control': 'private, no-store' } };
+}
+
+export async function orgsPost(ctx, request, adminEmail) {
+  const f = await request.formData(), id = str(f.get('org_id'), 100);
+  if (f.get('action') === 'remove') await ctx.db.run('DELETE FROM feedback_orgs WHERE org_id = ?', [id]);
+  else if (id) await ctx.db.run('INSERT INTO feedback_orgs (org_id, added_by, added_at) VALUES (?, ?, ?) ON CONFLICT (org_id) DO NOTHING', [id, adminEmail, iso()]);
+  return { status: 303, redirect: '/admin/feedback/orgs/' };
+}
+
+// ---- Review API (bearer token; optional) ----
+
+/** null when allowed; otherwise the response. 404 while the token is unset, so the API is invisible until switched on. */
+export function routineAuth(ctx, request) {
+  const t = ctx.config.FEEDBACK_ROUTINE_TOKEN;
+  if (!t) return { status: 404, json: { ok: false } };
+  const got = String(request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+  return timingSafeEqual(got, t) ? null : { status: 401, json: { ok: false } };
+}
+
+const apiRow = (ctx, r) => {
+  const origin = ctx.config.APP_ORIGIN || '';
+  return {
+    id: r.id, created_at: r.created_at, email: r.email, side: r.side, kind: r.kind, page: r.page, comment: r.comment, viewport: r.viewport,
+    agent: r.agent, errors: cleanErrors(r.errors), status: r.status, title: r.title, staff_note: r.staff_note, change_note: r.change_note,
+    change_link: r.change_link, change_kind: r.change_kind, change_steps: parseSteps(r.change_steps), guide_url: r.guide_url, guide_title: r.guide_title,
+    roadmap_item_id: r.roadmap_item_id, notice_result: r.notice_result,
+    shot_url: r.shot_key ? `${origin}/api/feedback/reports/${r.id}/shot` : null, admin_url: `${origin}/admin/feedback/${r.id}/`,
+  };
+};
+
+/** GET /api/feedback/reports?status=new */
+export async function routineList(ctx, status = 'new') {
+  if (!isStatus(status)) return { status: 422, json: { ok: false, error: 'unknown status' } };
+  const rows = await ctx.db.all('SELECT * FROM feedback WHERE status = ? ORDER BY id LIMIT 100', [status]);
+  return { status: 200, json: rows.map(r => apiRow(ctx, r)) };
+}
+
+/** GET /api/feedback/reports/<id> */
+export async function routineGet(ctx, id) {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [Number(id)]);
+  return r ? { status: 200, json: apiRow(ctx, r) } : { status: 404, json: { ok: false } };
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/;
+/**
+ * POST /api/feedback/reports: log a request that arrived by email, phone or a meeting, on the
+ * person's behalf. It shows under their Your feedback and the closure notice goes to them.
+ * Body { email, comment, kind?, page?, org_id? }.
+ */
+export async function routineCreate(ctx, body) {
+  const email = str(body?.email, 320).toLowerCase(), comment = str(body?.comment, LIMITS.COMMENT);
+  if (!EMAIL_RE.test(email)) return { status: 422, json: { ok: false, error: 'email' } };
+  if (!comment) return { status: 422, json: { ok: false, error: 'comment' } };
+  const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, side, org_id, kind, page, comment, agent)
+    VALUES (?, ?, 'app', ?, ?, ?, ?, 'logged by staff')`, [iso(), email, body.org_id == null ? null : str(body.org_id, 100), isKind(body.kind) ? body.kind : 'idea', cleanPage(body.page || '/'), comment]);
+  return { status: 201, json: { ok: true, id } };
+}
+
+/**
+ * PATCH /api/feedback/reports/<id>: the review's write. Subset of status, title, staff_note,
+ * change_note, change_link, roadmap_item_id, change_kind ('fix' | 'feature'), change_steps,
+ * guide_url (one of GUIDE_ORIGINS), guide_title. All fields are written in one UPDATE before
+ * the notice runs, so a single PATCH that sets fixed sends the full email.
+ */
+export async function routinePatch(ctx, id, body) {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [Number(id)]);
+  if (!r) return { status: 404, json: { ok: false } };
+  if (!body || typeof body !== 'object') return { status: 400, json: { ok: false, error: 'body must be JSON' } };
+  if (body.status !== undefined && !isStatus(body.status)) return { status: 422, json: { ok: false, error: 'unknown status' } };
+  if (body.change_kind != null && !['fix', 'feature'].includes(body.change_kind)) return { status: 422, json: { ok: false, error: "change_kind must be 'fix' or 'feature'" } };
+  const guide = body.guide_url == null ? body.guide_url : cleanGuideUrl(body.guide_url, list(ctx.config.GUIDE_ORIGINS));
+  if (body.guide_url && !guide) return { status: 422, json: { ok: false, error: 'guide_url must be a page on GUIDE_ORIGINS' } };
+  const text = (k, n) => (body[k] === undefined ? undefined : body[k] === null ? null : str(body[k], n) || null);
+  const steps = body.change_steps === undefined ? undefined : body.change_steps === null ? null : JSON.stringify(cleanSteps(body.change_steps));
+  const next = Object.entries({
+    status: body.status, title: text('title', LIMITS.TITLE), staff_note: text('staff_note', LIMITS.STAFF_NOTE),
+    change_note: text('change_note', LIMITS.CHANGE_NOTE), change_link: body.change_link === undefined ? undefined : cleanChangeLink(body.change_link),
+    roadmap_item_id: body.roadmap_item_id, change_kind: body.change_kind, change_steps: steps, guide_url: guide, guide_title: text('guide_title', LIMITS.GUIDE_TITLE),
+  }).filter(([, val]) => val !== undefined);
+  if (!next.length) return { status: 422, json: { ok: false, error: 'nothing to change' } };
+  await ctx.db.run(`UPDATE feedback SET ${next.map(([k]) => `${k} = ?`).join(', ')}, updated_by = ?, updated_at = ? WHERE id = ?`,
+    [...next.map(([, val]) => val), ctx.config.ROUTINE_NAME || 'feedback review', iso(), r.id]);
+  const notice = await notifyFixed(ctx, r.id);
+  return { status: 200, json: { ok: true, notice } };
+}
+
+// ---- Emails ----
+
+const ACCENT = ctx => ctx.config.EMAIL_ACCENT || '#1f2937';
+const button = (ctx, label, url, solid = true) => `<a href="${esc(url)}" style="display:inline-block;${solid ? `background:${ACCENT(ctx)};color:#fff;` : `background:#fff;color:${ACCENT(ctx)};`}border:1px solid ${ACCENT(ctx)};text-decoration:none;font-weight:600;padding:9px 17px;border-radius:10px;margin:8px 8px 0 0">${esc(label)}</a>`;
+const block = (title, inner, accent = '#9aa5b1') => `<div style="border:1px solid #d7dce2;border-left:4px solid ${accent};border-radius:10px;padding:14px 16px;margin:14px 0;background:#fbfcfd"><p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5b6675">${esc(title)}</p>${inner}</div>`;
+const wrap = (ctx, inner) => `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;max-width:560px">${inner}</div>`;
+
+/** "Your feedback is fixed" / "Your suggestion is live". To the report's own address, once. */
+export async function fixedEmail(ctx, r) {
+  const origin = ctx.config.APP_ORIGIN || '', app = appName(ctx), sign = ctx.config.TEAM_SIGNATURE || `The ${app} team`;
+  const name = ctx.auth.firstNameFor ? firstName(await ctx.auth.firstNameFor(r).catch(() => '')) : '';
+  const hello = name ? `Hello ${name},` : 'Hello,';
+  const wrote = String(r.comment).length > 400 ? `${String(r.comment).slice(0, 400)}…` : String(r.comment);
+  const path = r.change_link || r.page, see = `${origin}${path}`, mine = `${origin}${base(ctx, r.side)}/mine/${r.id}/`;
+  const page = pageLabelFromPath(path, app), feature = r.change_kind === 'feature', steps = parseSteps(r.change_steps);
+  const guideTitle = r.guide_title || `${page} guide`;
+  const when = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: ctx.config.APP_TIMEZONE || 'UTC' });
+  const lead = feature ? `Good news: the improvement you suggested in feedback #${r.id} is now live in ${app}.` : `Good news: the issue you reported in feedback #${r.id} is fixed and live in ${app}.`;
+  const thanks = `Thank you for taking the time to tell us. Reports like yours make ${app} better for everyone who uses it, so please keep them coming: anything you notice, big or small.`;
+  const still = `Something still not right? Use the feedback button on that page${ctx.config.SUPPORT_EMAIL ? `, or email ${ctx.config.SUPPORT_EMAIL}` : ''}.`;
+  const subject = feature ? `Your suggestion is live in ${app} (feedback #${r.id})` : `Fixed: your feedback #${r.id} is live in ${app}`;
+  const text = [hello, '', lead, '', `You reported (${page}): ${wrote}`, '', `What changed: ${r.change_note}`,
+    ...(steps.length ? ['', 'How to use it:', ...steps.map((s, i) => `${i + 1}. ${s}`)] : []), '', `See it: ${see}`,
+    ...(r.guide_url ? [`Guide: ${guideTitle}: ${r.guide_url}`] : []), `Your report: ${mine}`, '', thanks, '', still, '', 'Thank you,', sign].join('\n');
+  const html = wrap(ctx, `<p style="margin:0 0 10px"><span style="display:inline-block;background:#e8f8f4;color:#0e6b58;font-size:12px;font-weight:700;padding:4px 10px;border-radius:999px">${feature ? 'Now live' : 'Fixed'} &middot; ${esc(when)}</span></p>
+<h2 style="margin:0 0 12px">${feature ? 'Your suggestion is live' : 'Your feedback is fixed'}</h2><p>${esc(hello)}</p><p>${esc(lead)}</p>
+${block(`You reported on ${page}`, `<p style="margin:0;font-style:italic">&ldquo;${esc(wrote)}&rdquo;</p>`)}
+${block('What changed', `<p style="margin:0">${esc(r.change_note)}</p>`, ACCENT(ctx))}
+${steps.length ? block('How to use it', `<ol style="margin:0;padding-left:20px">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>`, ACCENT(ctx)) : ''}
+${r.guide_url ? block('Guide', `<p style="margin:0"><a href="${esc(r.guide_url)}">${esc(guideTitle)}</a></p>`, ACCENT(ctx)) : ''}
+<p>${button(ctx, `Open ${page}`, see)}${button(ctx, 'View your report', mine, false)}</p><p style="margin-top:20px">${esc(thanks)}</p>
+<p style="color:#5b6675;font-size:13px">${esc(still)}</p><p>Thank you,<br>${esc(sign)}</p>`);
+  return { to: r.email, subject, html, text };
+}
+
+/** The alert to admins for a new report. */
+export function newReportEmail(ctx, r) {
+  const kind = isKind(r.kind) ? KIND_SHORT[r.kind].toLowerCase() : r.kind;
+  const review = `${ctx.config.APP_ORIGIN || ''}/admin/feedback/${r.id}/`, short = snippet(r.comment, 300);
+  const line = `${r.email} sent ${kind} feedback on ${r.page}${r.shot_key ? ' with a screenshot' : ''}.`;
+  return {
+    subject: `Feedback #${r.id} (${kind}) on ${r.page}`,
+    text: `${line}\n\n${short}\n\nReview it: ${review}`,
+    html: wrap(ctx, `<h2 style="margin:0 0 8px">Feedback #${r.id}</h2><p>${esc(line)}</p><p style="white-space:pre-wrap;border-left:3px solid #d7dce2;padding-left:12px">${esc(short)}</p>${button(ctx, 'Review it', review)}`),
+  };
+}
+
+export { KINDS, STATES, BUCKETS, LIMITS };

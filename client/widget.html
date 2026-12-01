@@ -1,0 +1,39 @@
+<!-- Heardback widget. Render once per full page, right before </body>, for viewers only.
+     {base} = the send base (e.g. /feedback), {known} = Known issues URL, {roadmap} = Roadmap URL.
+     Escape every value. Omit a link the viewer may not open. No inline styles or scripts. -->
+<div class="fb-widget" data-fb data-fb-base="{base}/" data-fb-send="{base}/send" data-fb-error="{base}/error" data-fb-lib="/assets/html-to-image.js">
+<button type="button" class="fb-fab" data-fb-open aria-haspopup="dialog" aria-label="Send feedback about this page" title="Send feedback">?</button>
+<dialog class="fb-dialog" aria-labelledby="fb-title"><form method="dialog" class="fb-form" data-fb-form>
+<header><h2 id="fb-title">Feedback on this page</h2><button type="submit" value="cancel" formnovalidate class="btn-small secondary" aria-label="Close">✕</button></header>
+<fieldset class="fb-kinds"><legend>What is it?</legend>
+  <label><input type="radio" name="kind" value="problem" checked> Something is wrong</label>
+  <label><input type="radio" name="kind" value="idea"> An idea</label>
+  <label><input type="radio" name="kind" value="question"> A question</label>
+  <label><input type="radio" name="kind" value="praise"> Something I like</label>
+</fieldset>
+<label class="fb-field">What happened, or what would help?<textarea name="comment" rows="4" maxlength="4000" required placeholder="For example: the Due date column is empty on project 214"></textarea></label>
+<div class="fb-shot"><p class="hint" data-fb-shot-status>Taking a screenshot of the page…</p>
+  <div class="fb-mark" data-fb-mark hidden>
+    <div class="fb-tools" role="toolbar" aria-label="Mark up the screenshot">
+      <button type="button" class="btn-small secondary" data-fb-tool="pen" aria-pressed="true">Pen</button>
+      <button type="button" class="btn-small secondary" data-fb-tool="box" aria-pressed="false">Box</button>
+      <button type="button" class="btn-small secondary" data-fb-tool="hide" aria-pressed="false">Hide</button>
+      <button type="button" class="btn-small secondary" data-fb-undo>Undo</button>
+    </div>
+    <canvas class="fb-canvas" data-fb-canvas role="img" aria-label="Screenshot of the page; draw on it to point things out"></canvas>
+  </div>
+  <label class="fb-check"><input type="checkbox" name="with_shot" value="1" checked data-fb-shot-keep> Include the screenshot</label>
+  <label class="fb-field">Or attach your own image<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label>
+</div>
+<p class="hint">We also send the page address, your screen size and your browser, and any errors and failed requests the page hit. <a href="{known}">Known issues</a> · <a href="{roadmap}">Roadmap</a></p>
+<p class="fb-result" role="status" data-fb-result></p>
+<footer><button type="submit" value="cancel" formnovalidate class="btn secondary">Cancel</button><button type="button" class="btn" data-fb-submit>Send feedback</button></footer>
+</form></dialog></div>
+<script type="module" src="/assets/feedback.js"></script>
+
+<!-- Strip: first child of <main>. The blue line is optional (FEEDBACK_STRIP_ENABLED); the green line
+     shows while the viewer has fixed reports they have not opened. -->
+<div class="fb-strip" role="note"><span class="badge info">Beta</span><span>You’re testing the new {app name}. Use the <strong>?</strong> button to tell us what works and what doesn’t.</span><a href="{known}">Known issues</a><a href="{roadmap}">Roadmap</a>
+  <form method="post" action="{base}/hide" class="fb-strip-close"><input type="hidden" name="what" value="strip"><input type="hidden" name="back" value="{current path}"><button type="submit" class="fb-strip-x" aria-label="Hide for 30 days" title="Hide for 30 days">×</button></form></div>
+<div class="fb-strip fb-fixed" role="status"><span class="badge ok">Fixed</span><span>Your feedback #{id} is in.</span><a href="{base}/mine/{id}/">See what changed</a>
+  <form method="post" action="{base}/hide" class="fb-strip-close"><input type="hidden" name="what" value="fixed"><input type="hidden" name="back" value="{current path}"><button type="submit" class="fb-strip-x" aria-label="Hide until the next fix" title="Hide until the next fix">×</button></form></div>
