@@ -22,6 +22,12 @@ email in the Outbox. Nothing is emailed for real, and each sandbox is deleted af
 - **Triage**: a board and a filterable list, priority, tags, assignee, merging of duplicates, a
   detail view, a copy-as-prompt button for coding agents, one-click issues in GitHub, GitLab or any
   tracker, a private staff note, and CSV export.
+- **Admin dashboard**: an overview (new this week, open, median days to fix, reporters told, a
+  30-day chart), bulk edits on the list, and help text in "i" hovers instead of under every field.
+- **Branding**: product name, color and logo for the admin and the emails, plus sender name,
+  sign-off, support address and footer, with a live email preview and a "Send me a test" button.
+- **Webhook**: each new report is POSTed as JSON with a `text` line, so a Slack or Teams incoming
+  webhook works as is.
 - **Review links**: show the widget only to admins and people with a link, for client sign-off.
 - **Known issues and Roadmap**: public pages so people do not report the same thing twice, and a
   roadmap where shipping an item notifies everyone linked to it.
@@ -48,7 +54,8 @@ screens, plus a sample page with the widget so you can try it end to end. It has
 | Docker | `cp .env.example .env`, fill in `APP_SECRET` and `ADMIN_PASSWORD`, then `docker compose up -d` and open http://localhost:3000. |
 | Node 22.5+ | `APP_SECRET=$(openssl rand -hex 32) ADMIN_PASSWORD=choose-one npm start` |
 
-Sign in with your email and the admin password to reach the board. Settings are in `.env.example`.
+Sign in with your email and the admin password to reach the admin. Environment settings are in
+`.env.example`; branding, the email wording and the webhook are set on the Settings page.
 `npm run demo` starts it in demo mode (private hourly sandboxes and an on-page outbox instead of
 email), which is what the public demo runs.
 
@@ -59,7 +66,8 @@ Two things to know before using it for real:
   header that carries the person's email, or embed the kit in your own app (below).
 - **Email.** Set `EMAIL_WEBHOOK_URL` and Heardback POSTs each message as JSON
   (`{from, to, subject, html, text}`) to your mail service or a small relay. Without it, emails go to
-  the log.
+  the log. `from` is `EMAIL_FROM`, with the sender name from Settings when `EMAIL_FROM` is a bare
+  address. The logo in emails is loaded from `/brand/logo`, so set `APP_ORIGIN` to the public address.
 
 The widget sends reports to the site it is on, so it lives on the standalone app's own pages. To
 collect feedback inside your product, embed the kit as described next.

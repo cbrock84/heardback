@@ -7,13 +7,16 @@
 // admin of it, and sees email in /outbox/ instead of receiving it.
 import * as s from '../server/feedback-server.js';
 import * as P from './pages.js';
+import * as A from './admin.js';
 import { seedVisitor, outboxFor, limited } from './demo.js';
+import { loadSettings, saveSettings, setSetting, palette, branded, LOGO_BYTES } from './settings.js';
+import { sniffImage, EXT, isStatus, isPriority, cleanTags, safeBack, snippet, KIND_SHORT } from '../server/feedback-core.js';
 
 const enc = new TextEncoder();
 const on = v => v === true || v === 'true' || v === '1';
 const html = (body, status = 200, headers = {}) => new Response(body, { status, headers: { 'content-type': 'text/html; charset=utf-8', ...headers } });
 const SECURITY = {
-  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'permissions-policy': 'camera=(), microphone=(), geolocation=()',
 };
 const NOINDEX = { 'x-robots-tag': 'noindex, nofollow' };
@@ -93,13 +96,17 @@ export function createHandler(env) {
     }
 
     // Per-request context: the demo scopes admin screens and alerts to the visitor's own sandbox.
-    const ctx = {
+    // Saved branding (hb_settings) applies to the admin and to every email; each demo visitor has their own.
+    const scopeKey = demo ? who.orgId : 'global';
+    const brand = await loadSettings(env.db, scopeKey, cfg);
+    const origin = cfg.APP_ORIGIN || url.origin;
+    const ctx = branded({
       db: env.db, files: env.files, background: env.background,
       auth: { viewer: async () => who, firstNameFor: async () => '' },
       email: demo ? { send: async m => { await env.db.run('INSERT INTO hb_outbox (org_id, to_addr, subject, body, created_at) VALUES (?, ?, ?, ?, ?)', [who.orgId, m.to, m.subject, m.text || '', new Date().toISOString()]); return true; } } : env.email,
       config: demo ? { ...cfg, FEEDBACK_ALERT_EMAILS: who.email, FEEDBACK_ROUTINE_TOKEN: '' } : cfg,
       scope: demo ? { orgId: who.orgId } : null,
-    };
+    }, brand, origin);
     const v = who ? await s.viewer(ctx, req) : null;
     const app = cfg.APP_NAME || 'Heardback';
     const nav = P.navFor({ isAdmin, demo, signedIn: !!who });
@@ -134,6 +141,16 @@ export function createHandler(env) {
       return new Response(null, { status: 303, headers: h });
     }
 
+    // ---- Branding: colors as CSS variables, and the logo (public, so email clients can load it) ----
+    if (path === '/brand.css' && method === 'GET') {
+      return new Response(brandCss(brand.brand_color), { headers: { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'private, max-age=86400', 'x-content-type-options': 'nosniff' } });
+    }
+    if (path === '/brand/logo' && method === 'GET') {
+      const r = respond(await s.image(ctx, brand.logo_key));
+      if (r.ok) r.headers.set('cache-control', 'public, max-age=86400');
+      return r;
+    }
+
     if (path === '/' && method === 'GET') return page('Sample page', who ? P.samplePage({ demo }) : '<h1>Heardback</h1><p class="lede">In-app feedback that tells people when their report ships.</p><p><a class="btn" href="/signin">Sign in to try it</a></p>');
     if (demo && path === '/outbox/') return page('Outbox', P.outboxPage(await outboxFor(env.db, who.orgId)));
 
@@ -154,7 +171,11 @@ export function createHandler(env) {
     if (path.startsWith('/feedback/')) {
       if (path === '/feedback/review') return out(await s.startReview(ctx, req));
       if (!v) return method === 'GET' ? Response.redirect(new URL('/signin', url), 303) : out({ status: 401, json: { ok: false, error: 'Sign in first.' } });
-      if (path === '/feedback/send' && method === 'POST') return out(await s.takeReport(ctx, req, v));
+      if (path === '/feedback/send' && method === 'POST') {
+        const r = await s.takeReport(ctx, req, v);
+        if (r.status === 200 && brand.webhook_url && !demo) env.background(postWebhook(env.db, brand.webhook_url, r.json.id, origin).catch(() => {}));
+        return out(r);
+      }
       if (path === '/feedback/error' && method === 'POST') return out(await s.takeError(ctx, req, v));
       if (path === '/feedback/hide' && method === 'POST') return out(await s.hideStrip(ctx, req, v));
       if (path === '/feedback/view' && method === 'POST') { const b = await req.json().catch(() => ({})); await s.countView(ctx, v, String(b.path || '/')); return new Response(null, { status: 204 }); }
@@ -170,14 +191,25 @@ export function createHandler(env) {
     }
 
     // ---- Admin ----
-    if (path.startsWith('/admin/')) {
+    if (path === '/admin' || path.startsWith('/admin/')) {
       if (!who) return Response.redirect(new URL('/signin', url), 303);
       if (!isAdmin) return page('Admins only', '<h1>Admins only</h1><p>Sign in again with the admin password.</p>', 403);
-      const admin = who.email, f = Object.fromEntries(url.searchParams);
+      const admin = who.email, f = Object.fromEntries(url.searchParams), q = url.searchParams;
+      const scope = demo ? ' AND org_id = ?' : '', sa = demo ? [who.orgId] : [];
       const own = async id => { const r = await env.db.first('SELECT org_id FROM feedback WHERE id = ?', [Number(id)]); return r && (!demo || r.org_id === who.orgId); };
-      if (path === '/admin/feedback/') return page('All reports', P.adminListPage(await s.adminList(ctx, f, admin)));
-      if (path === '/admin/feedback/board/') return page('Board', P.boardPage(await s.adminBoard(ctx, f, admin), path + url.search));
+      const newCount = Number((await env.db.first(`SELECT COUNT(*) AS n FROM feedback WHERE status = 'new' AND duplicate_of IS NULL${scope}`, sa))?.n || 0);
+      const view = (o, status = 200) => html(A.shell({ brand, brandVersion: brand.brand_color.slice(1) + (brand.logo_v || ''), demo, email: admin, newCount, q: f.q || '', flash: flashFor(q), ...o }),
+        status, { ...SECURITY, ...(demo ? NOINDEX : {}), 'cache-control': 'no-store', ...(set.length ? { 'set-cookie': set[0] } : {}) });
+      const missing = () => view({ title: 'Not found', active: '', body: '<div class="empty"><p>That report is not here.</p><p><a class="btn" href="/admin/feedback/">Back to reports</a></p></div>' }, 404);
+
+      if (path === '/admin' || path === '/admin/') return view({ title: 'Overview', active: 'overview', body: A.overviewPage(await overviewData(env.db, scope, sa)) });
+      if (path === '/admin/feedback/') {
+        const d = await s.adminList(ctx, f, admin);
+        return view({ title: 'Reports', active: 'list', crumb: d.status ? esc(s.STATES[d.status]) : '', body: A.listPage({ ...d, back: path + url.search, csv: !demo }) });
+      }
+      if (path === '/admin/feedback/board/') return view({ title: 'Board', active: 'board', body: A.boardPage(await s.adminBoard(ctx, f, admin), path + url.search) });
       if (path === '/admin/feedback/feedback.csv') return out(demo ? { status: 403, body: 'Turned off in the demo.' } : await s.csv(ctx));
+      if (path === '/admin/feedback/bulk' && method === 'POST') return out(await bulkEdit(ctx, await req.formData(), admin, own));
       if (path === '/admin/roadmap/') {
         if (method === 'POST' && !demo) {
           const b = await req.formData();
@@ -187,13 +219,43 @@ export function createHandler(env) {
             await env.db.insert('INSERT INTO roadmap_items (title, description, bucket, audience, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)',
               [String(b.get('title')).trim().slice(0, 140), String(b.get('description') || '').slice(0, 600) || null, bucket, 'all', admin, new Date().toISOString()]);
           }
-          return out({ status: 303, redirect: '/admin/roadmap/' });
+          return out({ status: 303, redirect: '/admin/roadmap/?saved=1' });
         }
-        return page('Admin roadmap', P.adminRoadmapPage(await env.db.all('SELECT * FROM roadmap_items ORDER BY bucket, sort, id DESC LIMIT 200', []), { roadmapWrites: !demo }));
+        return view({ title: 'Roadmap', active: 'roadmap', body: A.roadmapAdminPage(await env.db.all('SELECT * FROM roadmap_items ORDER BY bucket, sort, id DESC LIMIT 200', []), { roadmapWrites: !demo }) });
+      }
+      if (path === '/admin/settings/preview') {
+        const m = await s.fixedEmail(ctx, sampleReport(admin));
+        return new Response(`<!doctype html><html><head><meta charset="utf-8"><base target="_blank"></head><body style="margin:16px;background:#fff">${m.html}</body></html>`, {
+          headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+            'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https: data:; frame-ancestors 'self'; base-uri 'none'" } });
+      }
+      if (path === '/admin/settings/') {
+        if (method === 'POST') {
+          const b = await req.formData();
+          if (b.get('action') === 'test') {
+            const ok = await ctx.email.send(await s.fixedEmail(ctx, sampleReport(admin))).catch(() => false);
+            return out({ status: 303, redirect: `/admin/settings/?test=${ok ? (demo ? 'outbox' : 'sent') : 'failed'}` });
+          }
+          if (demo) b.delete('webhook_url');
+          await saveSettings(env.db, scopeKey, b);
+          const logo = b.get('logo');
+          if (b.get('logo_remove') && brand.logo_key) { await env.files.delete(brand.logo_key).catch(() => {}); await setSetting(env.db, scopeKey, 'logo_key', ''); }
+          else if (logo && typeof logo === 'object' && logo.size > 0) {
+            const bytes = logo.size <= LOGO_BYTES ? new Uint8Array(await logo.arrayBuffer()) : null, type = bytes && sniffImage(bytes);
+            if (!type) return out({ status: 303, redirect: '/admin/settings/?e=logo' });
+            const key = `brand/${scopeKey}/logo.${EXT[type]}`;
+            if (brand.logo_key && brand.logo_key !== key) await env.files.delete(brand.logo_key).catch(() => {});
+            await env.files.put(key, bytes, type);
+            await setSetting(env.db, scopeKey, 'logo_key', key);
+            await setSetting(env.db, scopeKey, 'logo_v', Date.now().toString(36));
+          }
+          return out({ status: 303, redirect: '/admin/settings/?saved=1' });
+        }
+        return view({ title: 'Settings', active: 'settings', body: A.settingsPage(brand, { demo }) });
       }
       const m = path.match(/^\/admin\/feedback\/(\d+)\/(move|shot)?$/);
       if (m) {
-        if (!await own(m[1])) return page('Not found', P.notFound(), 404);
+        if (!await own(m[1])) return missing();
         if (m[2] === 'shot') { const r = await env.db.first('SELECT shot_key FROM feedback WHERE id = ?', [Number(m[1])]); return out(await s.image(ctx, r?.shot_key)); }
         if (m[2] === 'move' && method === 'POST') return out(await s.adminMove(ctx, req, admin, m[1]));
         if (method === 'POST') {
@@ -203,8 +265,9 @@ export function createHandler(env) {
           return out(await s.adminSave(ctx, req, admin, m[1]));
         }
         const d = await s.adminDetail(ctx, m[1]);
-        return page(`Feedback #${m[1]}`, P.detailPage(d, { query: url.searchParams, roadmapWrites: !demo }));
+        return view({ title: `Report #${m[1]}`, active: 'list', crumb: '<a href="/admin/feedback/">Reports</a>', body: A.detailPage(d, { query: q, roadmapWrites: !demo }) });
       }
+      if (path.startsWith('/admin/')) return missing();
     }
     return page('Not found', P.notFound(), 404);
   };
@@ -218,4 +281,98 @@ async function scopedKnown(ctx, demo, who) {
     AND (status IN ('known', 'planned') OR (status = 'fixed' AND updated_at > ?)) ORDER BY id DESC LIMIT 200`, [who.orgId, since]);
   const line = r => ({ id: r.id, text: r.title || String(r.comment).slice(0, 140), page: String(r.page || '').split('?')[0] });
   return { known: rows.filter(r => r.status !== 'fixed').map(line), fixed: rows.filter(r => r.status === 'fixed').map(line) };
+}
+
+const esc = P.esc;
+
+/** Admin flash line from the redirect's query string. */
+function flashFor(q) {
+  if (q.get('e')) return null; // pages show their own error
+  if (q.get('bulk') != null) {
+    const n = Number(q.get('bulk')) || 0, k = Number(q.get('skipped')) || 0;
+    return { kind: 'ok', text: `Updated ${n} report${n === 1 ? '' : 's'}.${k ? ` Skipped ${k} without a What changed note: open each one to write it, then mark it Fixed.` : ''}` };
+  }
+  const test = q.get('test');
+  if (test) return test === 'failed' ? { kind: 'warn', text: 'The test email was not accepted. Check EMAIL_WEBHOOK_URL.' } : { kind: 'ok', text: test === 'outbox' ? 'Test email sent. See it in the Outbox.' : 'Test email sent to you.' };
+  if (q.get('merged')) return { kind: 'ok', text: `Merged #${Number(q.get('merged'))} into this report.` };
+  if (q.get('unmerged')) return { kind: 'ok', text: 'Unmerged.' };
+  if (q.get('linked')) return { kind: 'ok', text: 'Added to the roadmap.' };
+  if (q.get('saved')) {
+    const n = q.get('notice');
+    return { kind: 'ok', text: `Saved.${n === 'emailed' ? ' The reporter was emailed.' : n === 'email failed' ? ' The email to the reporter failed; it will be retried.' : n === s.SHOWN ? ' The reporter will see it in the app.' : ''}` };
+  }
+  return null;
+}
+
+/** :root color variables from the brand color, for the admin. */
+function brandCss(hex) {
+  const p = palette(hex);
+  const vars = (x, ink, tint) => `--primary:${x.primary};--on-primary:${x.on};--tint:${tint};--tint-line:${x.tintLine};--accent-ink:${ink};`;
+  return `:root{${vars(p, p.ink, p.tint)}}\n@media (prefers-color-scheme: dark){:root{${vars(p, p.darkInk, p.darkTint)}--tint-line:${p.darkTint};}}\n`;
+}
+
+/** Numbers for the overview, scoped to the demo sandbox when there is one. */
+async function overviewData(db, scope, sa) {
+  const iso = d => new Date(Date.now() - d * 864e5).toISOString();
+  const one = async (sql, args) => Number((await db.first(sql, [...args, ...sa]))?.n || 0);
+  const [newWeek, newPrev, open, told, fixed, counts, perDay, latest] = await Promise.all([
+    one(`SELECT COUNT(*) AS n FROM feedback WHERE created_at >= ?${scope}`, [iso(7)]),
+    one(`SELECT COUNT(*) AS n FROM feedback WHERE created_at >= ? AND created_at < ?${scope}`, [iso(14), iso(7)]),
+    one(`SELECT COUNT(*) AS n FROM feedback WHERE status IN ('new', 'known', 'planned') AND duplicate_of IS NULL${scope}`, []),
+    one(`SELECT COUNT(*) AS n FROM feedback WHERE notified_at >= ?${scope}`, [iso(30)]),
+    db.all(`SELECT created_at, COALESCE(notified_at, updated_at) AS done FROM feedback WHERE status = 'fixed' AND COALESCE(notified_at, updated_at) >= ?${scope} LIMIT 2000`, [iso(90), ...sa]),
+    db.all(`SELECT status, COUNT(*) AS n FROM feedback WHERE duplicate_of IS NULL${scope} GROUP BY status`, sa),
+    db.all(`SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n FROM feedback WHERE created_at >= ?${scope} GROUP BY day`, [iso(30), ...sa]),
+    db.all(`SELECT id, created_at, email, kind, status, page, comment, title, shot_key FROM feedback WHERE duplicate_of IS NULL${scope} ORDER BY id DESC LIMIT 6`, sa),
+  ]);
+  const days = fixed.map(r => (Date.parse(r.done) - Date.parse(r.created_at)) / 864e5).filter(x => x >= 0).sort((a, b) => a - b);
+  const mid = days.length ? (days.length % 2 ? days[(days.length - 1) / 2] : (days[days.length / 2 - 1] + days[days.length / 2]) / 2) : null;
+  const byDay = Object.fromEntries(perDay.map(r => [r.day, Number(r.n)]));
+  const trend = Array.from({ length: 30 }, (_, i) => { const day = iso(29 - i).slice(0, 10); return { day, n: byDay[day] || 0 }; });
+  return { newWeek, newPrev, open, told, medianDays: mid == null ? null : mid < 1 ? '<1' : Math.round(mid * 10) / 10, trend,
+    counts: Object.fromEntries(counts.map(c => [c.status, Number(c.n)])), latest: latest.map(r => ({ ...r, dupes: 0, tags: [] })) };
+}
+
+/** The reports list's bulk bar: state, priority, assignee and a tag for every selected report in scope. */
+async function bulkEdit(ctx, f, admin, own) {
+  const back = safeBack(f.get('back'), '/admin/feedback/');
+  const ids = [...new Set(f.getAll('ids').map(Number).filter(n => n > 0))].slice(0, 300);
+  const status = isStatus(f.get('status')) ? f.get('status') : null;
+  const prio = f.get('priority') === 'none' ? 'none' : isPriority(f.get('priority')) ? f.get('priority') : null;
+  const a = String(f.get('assignee') || '').trim().toLowerCase();
+  const who = a === 'me' ? admin : a === 'none' ? 'none' : a.slice(0, 320) || null;
+  const tag = cleanTags(f.get('tag'))[0] || null;
+  let n = 0, skipped = 0;
+  for (const id of ids) {
+    if (!await own(id)) continue;
+    const r = await ctx.db.first('SELECT status, priority, assignee, tags, change_note FROM feedback WHERE id = ?', [id]);
+    if (status === 'fixed' && r.status !== 'fixed' && !r.change_note) { skipped++; continue; }
+    const tags = tag ? cleanTags([...cleanTags(r.tags), tag].join(',')).join(',') : r.tags;
+    await ctx.db.run('UPDATE feedback SET status = ?, priority = ?, assignee = ?, tags = ?, updated_by = ?, updated_at = ? WHERE id = ?', [
+      status || r.status, prio === 'none' ? null : prio || r.priority, who === 'none' ? null : who || r.assignee, tags || null, admin, new Date().toISOString(), id]);
+    if (status === 'fixed') await s.notifyFixed(ctx, id);
+    n++;
+  }
+  const u = new URL(back, 'http://x');
+  u.searchParams.set('bulk', String(n));
+  if (skipped) u.searchParams.set('skipped', String(skipped));
+  return { status: 303, redirect: u.pathname + u.search };
+}
+
+/** A made-up report for the email preview and the test email. */
+const sampleReport = email => ({
+  id: 42, email, side: 'app', kind: 'problem', page: '/projects', comment: 'The export button does nothing when I click it in Safari.',
+  change_note: 'Export now works in every browser, and big projects download in a few seconds.', change_kind: 'fix', change_link: null, change_steps: null,
+});
+
+/** New report webhook: JSON with a "text" line, which Slack and Teams incoming webhooks post as is. */
+async function postWebhook(db, hookUrl, id, origin) {
+  const r = await db.first('SELECT id, email, kind, page, comment, shot_key FROM feedback WHERE id = ?', [id]);
+  if (!r) return;
+  const link = `${origin}/admin/feedback/${r.id}/`, kind = KIND_SHORT[r.kind] || r.kind;
+  await fetch(hookUrl, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000), redirect: 'manual',
+    body: JSON.stringify({ text: `New feedback #${r.id} (${kind}) on ${r.page}: ${snippet(r.comment, 200)}\n${link}`, id: r.id, kind: r.kind, page: r.page,
+      comment: r.comment, email: r.email, screenshot: !!r.shot_key, url: link }),
+  });
 }

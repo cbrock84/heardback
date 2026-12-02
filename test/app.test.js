@@ -22,7 +22,7 @@ function app(extra = {}) {
   const req = async (path, { method = 'GET', form, headers = {}, cookies = jar } = {}) => {
     const h = new Headers({ origin: O, cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; '), ...headers });
     let body;
-    if (form) { body = new FormData(); for (const [k, v] of Object.entries(form)) body.set(k, v); }
+    if (form) { body = new FormData(); for (const [k, v] of Object.entries(form)) for (const x of [].concat(v)) body.append(k, x); }
     const res = await handle(new Request(O + path, { method, headers: h, body }));
     for (const c of res.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('='); cookies.set(kv.slice(0, i), kv.slice(i + 1)); }
     return res;
@@ -97,4 +97,97 @@ test('demo: rate limits and the hourly wipe', async () => {
   assert.equal((await a.db.first('SELECT COUNT(*) AS n FROM feedback', [])).n, 0);
   assert.equal(a.files.map.size, 0);
   assert.ok((await a.db.first('SELECT COUNT(*) AS n FROM roadmap_items', [])).n > 0);
+});
+
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+async function signedInAdmin(extra) {
+  const a = app(extra);
+  await a.req('/signin', { method: 'POST', form: { email: 'ana@example.com', password: 'pw-admin' } });
+  return a;
+}
+
+test('admin pages render in the dashboard shell, with help in "i" hovers', async () => {
+  const a = await signedInAdmin();
+  for (const p of ['/admin/', '/admin/feedback/', '/admin/feedback/board/', '/admin/roadmap/', '/admin/settings/']) {
+    const res = await a.req(p);
+    assert.equal(res.status, 200, p);
+    const body = await res.text();
+    assert.match(body, /class="shell"/, p);
+    assert.match(body, /aria-current="page"/, p);
+  }
+  const s = await (await a.req('/admin/settings/')).text();
+  assert.match(s, /class="i" tabindex="0" role="img" aria-label="Buttons, links/);
+  assert.doesNotMatch(s, /class="hint"/);
+});
+
+test('branding: saved settings drive the admin colors, the logo and every email', async () => {
+  const a = await signedInAdmin();
+  const saved = await a.req('/admin/settings/', { method: 'POST', form: { action: 'save', brand_name: 'Acme', brand_color: '#FFCC00', email_from: 'Acme Support', email_sign: 'The Acme crew',
+    support_email: 'help@acme.test', email_footer: 'Acme Inc, 1 Main St', webhook_url: 'http://not-https.test', logo: new File([PNG], 'l.png', { type: 'image/png' }) } });
+  assert.equal(saved.status, 303);
+  const css = await (await a.req('/brand.css')).text();
+  assert.match(css, /--primary:#ffcc00;--on-primary:#111827/);
+  const logo = await a.req('/brand/logo', { cookies: new Map() });
+  assert.equal(logo.headers.get('content-type'), 'image/png');
+  assert.match(await (await a.req('/admin/')).text(), /<title>Overview · Acme<\/title>/);
+  const preview = await a.req('/admin/settings/preview');
+  assert.match(preview.headers.get('content-security-policy'), /default-src 'none'/);
+  const html = await preview.text();
+  assert.match(html, /The Acme crew/); assert.match(html, /Acme Inc, 1 Main St/); assert.match(html, /\/brand\/logo\?v=/); assert.match(html, /help@acme\.test/);
+  assert.equal((await a.req('/admin/settings/', { method: 'POST', form: { action: 'test' } })).headers.get('location'), '/admin/settings/?test=sent');
+  assert.equal(a.sent.at(-1).to, 'ana@example.com');
+  assert.equal(a.sent.at(-1).fromName, 'Acme Support');
+  assert.equal((await a.db.first("SELECT v FROM hb_settings WHERE scope = 'global' AND k = 'webhook_url'", [])).v, '');
+  const bad = await a.req('/admin/settings/', { method: 'POST', form: { action: 'save', logo: new File([new Uint8Array([1, 2, 3])], 'x.png', { type: 'image/png' }) } });
+  assert.equal(bad.headers.get('location'), '/admin/settings/?e=logo');
+});
+
+test('bulk edits change selected reports and skip Fixed without a note', async () => {
+  const a = await signedInAdmin();
+  for (const c of ['one', 'two', 'three']) await a.req('/feedback/send', { method: 'POST', form: { comment: c, page: '/' } });
+  await a.db.run("UPDATE feedback SET change_note = 'Done.' WHERE id = 1", []);
+  const res = await a.req('/admin/feedback/bulk', { method: 'POST', form: { ids: ['1', '2'], status: 'fixed', priority: 'p2', assignee: 'me', tag: 'Billing', back: '/admin/feedback/?status=new' } });
+  assert.equal(res.headers.get('location'), '/admin/feedback/?status=new&bulk=1&skipped=1');
+  const rows = await a.db.all('SELECT id, status, priority, assignee, tags, notified_at FROM feedback ORDER BY id', []);
+  assert.deepEqual([rows[0].status, rows[0].priority, rows[0].assignee, rows[0].tags], ['fixed', 'p2', 'ana@example.com', 'billing']);
+  assert.ok(rows[0].notified_at);
+  assert.equal(rows[1].status, 'new');
+  assert.equal(rows[2].priority, null);
+  await a.req('/admin/feedback/bulk', { method: 'POST', form: { ids: ['2', '3'], priority: 'none', assignee: 'none', status: 'known' } });
+  assert.deepEqual((await a.db.all('SELECT status FROM feedback WHERE id IN (2, 3)', [])).map(r => r.status), ['known', 'known']);
+  assert.match(await (await a.req('/admin/feedback/?bulk=2')).text(), /Updated 2 reports/);
+});
+
+test('overview numbers and the new report webhook', async () => {
+  const hooks = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (u, init) => { hooks.push({ u: String(u), body: JSON.parse(init.body) }); return new Response('ok'); };
+  try {
+    const a = await signedInAdmin();
+    await a.req('/admin/settings/', { method: 'POST', form: { action: 'save', webhook_url: 'https://hooks.example.com/x' } });
+    await a.req('/feedback/send', { method: 'POST', form: { kind: 'idea', comment: 'Dark mode please', page: '/settings' } });
+    assert.equal(hooks.length, 1);
+    assert.equal(hooks[0].u, 'https://hooks.example.com/x');
+    assert.match(hooks[0].body.text, /New feedback #1 \(Idea\) on \/settings: Dark mode please/);
+    assert.equal(hooks[0].body.url, `${O}/admin/feedback/1/`);
+    const body = await (await a.req('/admin/')).text();
+    assert.match(body, /New this week.*?<p class="kpi-v">1<\/p>/s);
+    assert.equal((body.match(/class="bar-c"/g) || []).length, 30);
+  } finally { globalThis.fetch = realFetch; }
+});
+
+test('demo: branding and settings stay in the visitor sandbox, no webhook', async () => {
+  const a = app({ DEMO: 'true' });
+  await a.req('/');
+  await a.req('/admin/settings/', { method: 'POST', form: { action: 'save', brand_name: 'Mine', webhook_url: 'https://hooks.example.com/x' } });
+  assert.equal((await a.db.first("SELECT COUNT(*) AS n FROM hb_settings WHERE k = 'webhook_url'", [])).n, 0);
+  assert.match(await (await a.req('/admin/')).text(), /· Mine</);
+  const other = new Map();
+  await a.req('/', { cookies: other });
+  assert.match(await (await a.req('/admin/', { cookies: other })).text(), /· Heardback</);
+  assert.equal((await a.req('/admin/settings/', { method: 'POST', form: { action: 'test' } })).headers.get('location'), '/admin/settings/?test=outbox');
+  assert.ok((await a.db.all('SELECT subject, body FROM hb_outbox', [])).some(m => /Mine/.test(m.subject) && /The Mine team/.test(m.body)));
+  await a.db.run('UPDATE hb_visitors SET created_at = ?', ['2000-01-01T00:00:00.000Z']);
+  await wipeDemo(a.db, a.files);
+  assert.equal((await a.db.first('SELECT COUNT(*) AS n FROM hb_settings', [])).n, 0);
 });

@@ -178,6 +178,8 @@ Switches default **off** or empty. Read them from env or the host's settings sto
 | `TEAM_SIGNATURE` | `The {APP_NAME} team` | Email sign-off. |
 | `SUPPORT_EMAIL` | empty | Shown in the "Something still not right?" line of the email. |
 | `EMAIL_ACCENT` | `#1f2937` | Button and accent color in emails. |
+| `EMAIL_LOGO_URL` | empty | An https image shown at the top of every email, 32 pixels tall. |
+| `EMAIL_FOOTER` | empty | Plain text under every email: company name, address or a help link. |
 | `GUIDE_ORIGINS` | empty | Comma-separated https origins allowed for `guide_url` (the host's docs site). |
 | `ISSUE_PROVIDER` | `github` | `github`, `gitlab` or `custom`. |
 | `ISSUE_REPO` | empty | `owner/repo`. Empty hides "Open as issue" (unless `custom`). |
@@ -2005,6 +2007,8 @@ function filterSql(ctx, f = {}, adminEmail = '') {
   }
   return { sql: where.length ? ` WHERE ${where.join(' AND ')}` : '', args };
 }
+const inScope = ctx => (ctx.scope?.orgId != null ? ' AND org_id = ?' : '');
+const scopeArgs = ctx => (ctx.scope?.orgId != null ? [String(ctx.scope.orgId)] : []);
 const CARD_COLS = 'id, created_at, email, side, kind, status, page, comment, title, shot_key, priority, tags, assignee, duplicate_of, roadmap_item_id';
 const card = r => ({ ...r, tags: cleanTags(r.tags), dupes: Number(r.dupes || 0) });
 const DUPES = '(SELECT COUNT(*) FROM feedback d WHERE d.duplicate_of = feedback.id) AS dupes';
@@ -2015,7 +2019,7 @@ export async function adminList(ctx, filters = {}, adminEmail = '') {
   const since = daysAgo(30).slice(0, 10);
   const [rows, counts, testers, pages] = await Promise.all([
     ctx.db.all(`SELECT ${CARD_COLS}, ${DUPES} FROM feedback${sql} ORDER BY id DESC LIMIT 300`, args),
-    ctx.db.all('SELECT status, COUNT(*) AS n FROM feedback WHERE duplicate_of IS NULL GROUP BY status', []),
+    ctx.db.all(`SELECT status, COUNT(*) AS n FROM feedback WHERE duplicate_of IS NULL${inScope(ctx)} GROUP BY status`, scopeArgs(ctx)),
     ctx.db.all(`SELECT v.email, COUNT(DISTINCT v.day) AS days, SUM(v.n) AS views, MAX(v.day) AS last_day,
       (SELECT COUNT(*) FROM feedback f WHERE f.email = v.email) AS reports
       FROM feedback_views v WHERE v.day >= ? GROUP BY v.email ORDER BY last_day DESC, views DESC LIMIT 200`, [since]),
@@ -2038,8 +2042,8 @@ export async function adminBoard(ctx, filters = {}, adminEmail = '') {
   const rows = await ctx.db.all(`SELECT ${CARD_COLS}, ${DUPES} FROM feedback${sql ? `${sql} AND ` : ' WHERE '}${recent} ORDER BY ${PRIO}, id DESC LIMIT 500`,
     [...args, daysAgo(LIMITS.FIXED_LISTED_DAYS), daysAgo(7)]);
   const [assignees, tags] = await Promise.all([
-    ctx.db.all('SELECT DISTINCT assignee FROM feedback WHERE assignee IS NOT NULL ORDER BY assignee LIMIT 50', []),
-    ctx.db.all("SELECT tags FROM feedback WHERE tags IS NOT NULL AND tags != '' ORDER BY id DESC LIMIT 500", []),
+    ctx.db.all(`SELECT DISTINCT assignee FROM feedback WHERE assignee IS NOT NULL${inScope(ctx)} ORDER BY assignee LIMIT 50`, scopeArgs(ctx)),
+    ctx.db.all(`SELECT tags FROM feedback WHERE tags IS NOT NULL AND tags != ''${inScope(ctx)} ORDER BY id DESC LIMIT 500`, scopeArgs(ctx)),
   ]);
   const columns = Object.keys(STATES).map(st => ({ status: st, label: STATES[st], cards: rows.filter(r => r.status === st).map(card) }));
   return {
@@ -2275,7 +2279,10 @@ export async function routinePatch(ctx, id, body) {
 const ACCENT = ctx => ctx.config.EMAIL_ACCENT || '#1f2937';
 const button = (ctx, label, url, solid = true) => `<a href="${esc(url)}" style="display:inline-block;${solid ? `background:${ACCENT(ctx)};color:#fff;` : `background:#fff;color:${ACCENT(ctx)};`}border:1px solid ${ACCENT(ctx)};text-decoration:none;font-weight:600;padding:9px 17px;border-radius:10px;margin:8px 8px 0 0">${esc(label)}</a>`;
 const block = (title, inner, accent = '#9aa5b1') => `<div style="border:1px solid #d7dce2;border-left:4px solid ${accent};border-radius:10px;padding:14px 16px;margin:14px 0;background:#fbfcfd"><p style="margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5b6675">${esc(title)}</p>${inner}</div>`;
-const wrap = (ctx, inner) => `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;max-width:560px">${inner}</div>`;
+// Optional branding: EMAIL_LOGO_URL (an https image) above, EMAIL_FOOTER (plain text) below.
+const wrap = (ctx, inner) => `<div style="font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;max-width:560px">${
+  ctx.config.EMAIL_LOGO_URL ? `<p style="margin:0 0 18px"><img src="${esc(ctx.config.EMAIL_LOGO_URL)}" alt="${esc(appName(ctx))}" height="32" style="height:32px;width:auto;border:0"></p>` : ''}${inner}${
+  ctx.config.EMAIL_FOOTER ? `<p style="margin:24px 0 0;padding-top:12px;border-top:1px solid #e5e7eb;color:#6b7280;font-size:12px">${esc(ctx.config.EMAIL_FOOTER)}</p>` : ''}</div>`;
 
 /** "Your feedback is fixed" / "Your suggestion is live". To the report's own address, once. */
 export async function fixedEmail(ctx, r) {

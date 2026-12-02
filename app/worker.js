@@ -8,6 +8,7 @@ import { sweep, purgeRetention } from '../server/feedback-server.js';
 import { createHandler } from './handler.js';
 import { wipeDemo, pruneRates } from './demo.js';
 import { webhookEmail, appConfig, statements } from './email.js';
+import { brandedJobCtx } from './settings.js';
 
 /** The kit's db adapter over D1. */
 const d1 = D => {
@@ -34,13 +35,14 @@ async function migrate(D) {
   if (!await D.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hb_visitors'").first()) {
     await D.batch([...statements(schema), ...statements(appSchema)].map(x => D.prepare(x)));
   }
+  for (const stmt of statements(appSchema)) await D.prepare(stmt).run(); // CREATE ... IF NOT EXISTS: adds tables new in this version
   for (const stmt of statements(upgrade)) await D.prepare(stmt).run().catch(() => {}); // already applied: duplicate column
   migrated = true;
 }
 
 const widgetTemplate = widgetHtml.split('<!-- Strip:')[0].replace(/<!--[\s\S]*?-->\s*/, '');
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const NAMES = new Set(['feedback.js', 'feedback.css', 'app.css', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
+const NAMES = new Set(['feedback.js', 'feedback.css', 'app.css', 'admin.css', 'admin.js', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
 
 /** A handler per request (cheap), so background work attaches to that request's waitUntil. */
 function handlerFor(env, origin, waitUntil) {
@@ -68,7 +70,7 @@ export default {
     await migrate(env.DB);
     const config = appConfig(env), db = d1(env.DB), files = r2(env.FILES);
     const k = { db, files, config, email: webhookEmail(config), background: p => ctx.waitUntil(p) };
-    const jobs = [sweep(k)];
+    const jobs = [brandedJobCtx(k).then(sweep)];
     if (['true', '1'].includes(String(config.DEMO))) jobs.push(wipeDemo(db, files));
     if (new Date(event.scheduledTime).getUTCHours() === 3 && new Date(event.scheduledTime).getUTCMinutes() < 10) jobs.push(purgeRetention(k), pruneRates(db));
     ctx.waitUntil(Promise.all(jobs));
