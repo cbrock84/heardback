@@ -22,10 +22,12 @@
     </div>
     <canvas class="fb-canvas" data-fb-canvas role="img" aria-label="Screenshot of the page; draw on it to point things out"></canvas>
   </div>
+  <div class="fb-pick"><button type="button" class="btn-small secondary" data-fb-pick>Point at it on the page</button>
+    <p class="fb-picked" data-fb-picked hidden><span>Picked: <code data-fb-picked-label></code></span><button type="button" class="btn-small secondary" data-fb-unpick aria-label="Clear the picked element">✕</button></p></div>
   <label class="fb-check"><input type="checkbox" name="with_shot" value="1" checked data-fb-shot-keep> Include the screenshot</label>
   <label class="fb-field">Or attach your own image<input type="file" name="image" accept="image/png,image/jpeg,image/webp"></label>
 </div>
-<p class="hint">We also send the page address, your screen size and your browser, and any errors and failed requests the page hit. <a href="{known}">Known issues</a> · <a href="{roadmap}">Roadmap</a></p>
+<p class="hint">We also send the page address, your screen size and browser, your last few clicks on this site, and any errors and failed requests the page hit. Password and card fields are always blacked out. <a href="{known}">Known issues</a> · <a href="{roadmap}">Roadmap</a></p>
 <p class="fb-result" role="status" data-fb-result></p>
 <footer><button type="submit" value="cancel" formnovalidate class="btn secondary">Cancel</button><button type="button" class="btn" data-fb-submit>Send feedback</button></footer>
 </form></dialog></div>

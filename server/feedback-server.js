@@ -16,8 +16,8 @@
 // Handlers return { status, json } | { status, redirect } | { status, body, headers } | page data.
 
 import {
-  KINDS, KIND_SHORT, STATES, BUCKETS, LIMITS, isKind, isStatus, esc, str, cleanPage, viewShape, cleanChangeLink,
-  safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, sniffImage, EXT, snippet, csv as toCsv,
+  KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
+  safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
   handoffText, issueUrl, firstName, timingSafeEqual,
 } from './feedback-core.js';
 
@@ -46,12 +46,46 @@ export async function viewer(ctx, request) {
   const email = String(v.email).trim().toLowerCase();
   const mode = ctx.config.FEEDBACK_AUDIENCE || 'all';
   if (mode === 'admins' && !v.isAdmin) return null;
+  if (mode === 'review' && !v.isAdmin && !await inReview(ctx, request)) return null;
   if (mode === 'allowlist' && !v.isAdmin) {
     const inDomain = list(ctx.config.FEEDBACK_DOMAINS).map(s => s.toLowerCase()).includes(email.split('@')[1]);
     const inOrg = on(ctx, 'FEEDBACK_ORGS_ENABLED') && v.orgId && await ctx.db.first('SELECT 1 AS y FROM feedback_orgs WHERE org_id = ?', [String(v.orgId)]);
     if (!inDomain && !inOrg) return null;
   }
   return { ...v, email, side: v.side || 'app' };
+}
+
+// ---- Review links (FEEDBACK_AUDIENCE=review) ----
+// The widget shows only to admins and to people who opened the review link
+// <base>/review?k=<FEEDBACK_REVIEW_KEY>. The cookie holds a hash of the key, never the key, so
+// changing the key ends every review session at once.
+
+const REVIEW_COOKIE = 'fb_review';
+async function reviewHash(key) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`heardback-review:${key}`));
+  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+const cookieOf = (request, name) => {
+  for (const part of String(request?.headers?.get?.('cookie') || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return '';
+};
+async function inReview(ctx, request) {
+  const key = ctx.config.FEEDBACK_REVIEW_KEY, got = cookieOf(request, REVIEW_COOKIE);
+  return !!key && !!got && timingSafeEqual(got, await reviewHash(key));
+}
+
+/** GET <base>/review?k=<key>&back=<path>: start (or with end=1, stop) a review session. A wrong key changes nothing. */
+export async function startReview(ctx, request) {
+  const u = new URL(request.url), key = ctx.config.FEEDBACK_REVIEW_KEY;
+  const back = safeBack(u.searchParams.get('back'));
+  const days = num(ctx, 'FEEDBACK_REVIEW_DAYS', LIMITS.REVIEW_DAYS);
+  const attrs = 'Path=/; HttpOnly; Secure; SameSite=Lax';
+  if (u.searchParams.get('end') === '1') return { status: 303, redirect: back, headers: { 'set-cookie': `${REVIEW_COOKIE}=; ${attrs}; Max-Age=0` } };
+  if (!key || !timingSafeEqual(String(u.searchParams.get('k') || ''), key)) return { status: 303, redirect: back };
+  return { status: 303, redirect: back, headers: { 'set-cookie': `${REVIEW_COOKIE}=${await reviewHash(key)}; ${attrs}; Max-Age=${Math.round(days * 86400)}` } };
 }
 
 /** Same-origin check for every reporter POST. Frameworks with their own CSRF protection may replace it. */
@@ -96,10 +130,12 @@ export async function takeReport(ctx, request, v) {
     if (!type) return { status: 422, json: { ok: false, error: 'The image must be a PNG, JPEG or WebP under 5 MB.' } };
   }
   const errs = cleanErrors(f.get('errors'));
+  const el = cleanElement(f.get('element')), trail = cleanTrail(f.get('trail'));
   const agent = str(f.get('agent'), 300) || str(request.headers.get('user-agent'), 300) || null;
-  const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, user_id, side, org_id, kind, page, comment, viewport, agent, errors)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, page.startsWith('/admin') ? 'staff' : v.side || 'app',
-    v.orgId ?? null, kind, page, comment, str(f.get('viewport'), 40) || null, agent, errs.length ? JSON.stringify(errs) : null]);
+  const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, user_id, side, org_id, kind, page, comment, viewport, agent, errors, element, trail)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, page.startsWith('/admin') ? 'staff' : v.side || 'app',
+    v.orgId ?? null, kind, page, comment, str(f.get('viewport'), 40) || null, agent, errs.length ? JSON.stringify(errs) : null,
+    el ? JSON.stringify(el) : null, trail.length ? JSON.stringify(trail) : null]);
   let note = '';
   if (bytes) {
     // Keys carry the org, so deleting a workspace can purge its screenshots by prefix.
@@ -223,8 +259,23 @@ export async function notifyFixed(ctx, id) {
   if (!noticesOn(ctx)) return 'off';
   const claimed = await ctx.db.run(`UPDATE feedback SET notified_at = ?, notice_result = ? WHERE id = ? AND ${DUE}`, [iso(), SHOWN, id]);
   if (!claimed.changes) return 'nothing due';
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [id]);
+  await fanOut(ctx, r);
   if (!on(ctx, 'FEEDBACK_EMAIL_ENABLED')) return SHOWN;
-  return emailNotice(ctx, await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [id]));
+  return emailNotice(ctx, r);
+}
+
+/**
+ * Merged duplicates hear back with the report they were merged into: each open duplicate takes
+ * its What changed fields and gets its own notice (claimed the same way, so once each).
+ */
+async function fanOut(ctx, r) {
+  const dups = await ctx.db.all("SELECT id FROM feedback WHERE duplicate_of = ? AND status != 'closed' AND notified_at IS NULL", [r.id]);
+  for (const d of dups) {
+    await ctx.db.run(`UPDATE feedback SET status = 'fixed', change_note = ?, change_link = ?, change_kind = ?, change_steps = ?, guide_url = ?, guide_title = ?,
+      updated_by = ?, updated_at = ? WHERE id = ?`, [r.change_note, r.change_link, r.change_kind, r.change_steps, r.guide_url, r.guide_title, r.updated_by, iso(), d.id]);
+    await notifyFixed(ctx, d.id);
+  }
 }
 
 async function emailNotice(ctx, r) {
@@ -279,19 +330,104 @@ export async function purgeRetention(ctx) {
 
 // ---- Admin ----
 
-export async function adminList(ctx, { status = '', kind = '' } = {}) {
-  status = isStatus(status) ? status : ''; kind = isKind(kind) ? kind : '';
-  const where = [status && 'status = ?', kind && 'kind = ?'].filter(Boolean);
+/**
+ * Filters shared by the list and the board: status, kind, priority, tag, assignee ("me" or an
+ * email, "none" for unassigned), q (words in the comment, title, page or reporter email), and
+ * dupes=1 to include merged duplicates (hidden by default).
+ */
+function filterSql(ctx, f = {}, adminEmail = '') {
+  const where = [], args = [];
+  if (isStatus(f.status)) { where.push('status = ?'); args.push(f.status); }
+  if (isKind(f.kind)) { where.push('kind = ?'); args.push(f.kind); }
+  if (isPriority(f.priority)) { where.push('priority = ?'); args.push(f.priority); }
+  const tag = cleanTags(f.tag)[0];
+  if (tag) { where.push("(',' || COALESCE(tags, '') || ',') LIKE ?"); args.push(`%,${tag},%`); }
+  const who = String(f.assignee || '').trim().toLowerCase();
+  if (who === 'none') where.push('assignee IS NULL');
+  else if (who) { where.push('assignee = ?'); args.push(who === 'me' ? String(adminEmail).toLowerCase() : who); }
+  if (!['1', 'true', true].includes(f.dupes)) where.push('duplicate_of IS NULL');
+  for (const word of String(f.q || '').slice(0, LIMITS.SEARCH).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
+    const like = `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;
+    where.push("(LOWER(comment) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(title, '')) LIKE ? ESCAPE '\\' OR LOWER(page) LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\')");
+    args.push(like, like, like, like);
+  }
+  return { sql: where.length ? ` WHERE ${where.join(' AND ')}` : '', args };
+}
+const CARD_COLS = 'id, created_at, email, side, kind, status, page, comment, title, shot_key, priority, tags, assignee, duplicate_of, roadmap_item_id';
+const card = r => ({ ...r, tags: cleanTags(r.tags), dupes: Number(r.dupes || 0) });
+const DUPES = '(SELECT COUNT(*) FROM feedback d WHERE d.duplicate_of = feedback.id) AS dupes';
+const PRIO = "CASE priority WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3 ELSE 4 END";
+
+export async function adminList(ctx, filters = {}, adminEmail = '') {
+  const { sql, args } = filterSql(ctx, filters, adminEmail);
   const since = daysAgo(30).slice(0, 10);
   const [rows, counts, testers, pages] = await Promise.all([
-    ctx.db.all(`SELECT id, created_at, email, side, kind, status, page, comment, shot_key FROM feedback${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT 300`, [status, kind].filter(Boolean)),
-    ctx.db.all('SELECT status, COUNT(*) AS n FROM feedback GROUP BY status', []),
+    ctx.db.all(`SELECT ${CARD_COLS}, ${DUPES} FROM feedback${sql} ORDER BY id DESC LIMIT 300`, args),
+    ctx.db.all('SELECT status, COUNT(*) AS n FROM feedback WHERE duplicate_of IS NULL GROUP BY status', []),
     ctx.db.all(`SELECT v.email, COUNT(DISTINCT v.day) AS days, SUM(v.n) AS views, MAX(v.day) AS last_day,
       (SELECT COUNT(*) FROM feedback f WHERE f.email = v.email) AS reports
       FROM feedback_views v WHERE v.day >= ? GROUP BY v.email ORDER BY last_day DESC, views DESC LIMIT 200`, [since]),
     ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 25', [since]),
   ]);
-  return { rows, counts: Object.fromEntries(counts.map(c => [c.status, Number(c.n)])), testers, pages, status, kind };
+  return {
+    rows: rows.map(card), counts: Object.fromEntries(counts.map(c => [c.status, Number(c.n)])), testers, pages,
+    status: isStatus(filters.status) ? filters.status : '', kind: isKind(filters.kind) ? filters.kind : '', filters: boardFilters(filters),
+  };
+}
+const boardFilters = f => ({ q: str(f.q, LIMITS.SEARCH), kind: isKind(f.kind) ? f.kind : '', priority: isPriority(f.priority) ? f.priority : '', tag: cleanTags(f.tag)[0] || '', assignee: str(f.assignee, 320).toLowerCase() });
+
+/**
+ * The board: one column per state, priority first then newest. Fixed shows the last 14 days and
+ * Closed the last 7, so the board stays short; the list view has everything.
+ */
+export async function adminBoard(ctx, filters = {}, adminEmail = '') {
+  const { sql, args } = filterSql(ctx, { ...filters, status: '' }, adminEmail);
+  const recent = `(status NOT IN ('fixed', 'closed') OR (status = 'fixed' AND updated_at > ?) OR (status = 'closed' AND updated_at > ?))`;
+  const rows = await ctx.db.all(`SELECT ${CARD_COLS}, ${DUPES} FROM feedback${sql ? `${sql} AND ` : ' WHERE '}${recent} ORDER BY ${PRIO}, id DESC LIMIT 500`,
+    [...args, daysAgo(LIMITS.FIXED_LISTED_DAYS), daysAgo(7)]);
+  const [assignees, tags] = await Promise.all([
+    ctx.db.all('SELECT DISTINCT assignee FROM feedback WHERE assignee IS NOT NULL ORDER BY assignee LIMIT 50', []),
+    ctx.db.all("SELECT tags FROM feedback WHERE tags IS NOT NULL AND tags != '' ORDER BY id DESC LIMIT 500", []),
+  ]);
+  const columns = Object.keys(STATES).map(st => ({ status: st, label: STATES[st], cards: rows.filter(r => r.status === st).map(card) }));
+  return {
+    columns, filters: boardFilters(filters), priorities: PRIORITIES,
+    assignees: assignees.map(a => a.assignee), tags: [...new Set(tags.flatMap(t => cleanTags(t.tags)))].sort().slice(0, 50),
+  };
+}
+
+/**
+ * POST /admin/feedback/<id>/move: the board's quick change (status, priority, assignee). Moving
+ * to Fixed without a What changed note goes to the report instead, where the note is written.
+ */
+export async function adminMove(ctx, request, adminEmail, id) {
+  const r = await ctx.db.first('SELECT * FROM feedback WHERE id = ?', [Number(id)]);
+  if (!r) return null;
+  const f = await request.formData();
+  const back = safeBack(f.get('back'), '/admin/feedback/board/');
+  const status = isStatus(f.get('status')) ? f.get('status') : r.status;
+  if (status === 'fixed' && r.status !== 'fixed' && !r.change_note) return { status: 303, redirect: `/admin/feedback/${r.id}/?e=note` };
+  const prio = f.has('priority') ? (isPriority(f.get('priority')) ? f.get('priority') : null) : r.priority;
+  const who = f.has('assignee') ? (f.get('assignee') === 'me' ? String(adminEmail).toLowerCase() : str(f.get('assignee'), 320).toLowerCase() || null) : r.assignee;
+  await ctx.db.run('UPDATE feedback SET status = ?, priority = ?, assignee = ?, updated_by = ?, updated_at = ? WHERE id = ?', [status, prio, who, adminEmail, iso(), r.id]);
+  if (status === 'fixed') await notifyFixed(ctx, r.id);
+  return { status: 303, redirect: back };
+}
+
+/**
+ * Merge a report into another (the one that stays). Chains resolve to the report that stays, a
+ * report never merges into itself, and anything merged into the duplicate moves along with it.
+ * Returns the id it was merged into, or 0.
+ */
+export async function mergeReport(ctx, id, intoId, adminEmail) {
+  let target = await ctx.db.first('SELECT id, duplicate_of FROM feedback WHERE id = ?', [Number(intoId)]);
+  for (let i = 0; target?.duplicate_of && i < 10; i++) target = await ctx.db.first('SELECT id, duplicate_of FROM feedback WHERE id = ?', [target.duplicate_of]);
+  if (!target || target.id === Number(id)) return 0;
+  await ctx.db.run('UPDATE feedback SET duplicate_of = ?, updated_by = ?, updated_at = ? WHERE id = ? OR duplicate_of = ?', [target.id, adminEmail, iso(), Number(id), Number(id)]);
+  return target.id;
+}
+export async function unmergeReport(ctx, id, adminEmail) {
+  return (await ctx.db.run('UPDATE feedback SET duplicate_of = NULL, updated_by = ?, updated_at = ? WHERE id = ?', [adminEmail, iso(), Number(id)])).changes > 0;
 }
 
 const tracker = ctx => ({ provider: ctx.config.ISSUE_PROVIDER || 'github', repo: ctx.config.ISSUE_REPO || '', template: ctx.config.ISSUE_URL_TEMPLATE || '', host: ctx.config.ISSUE_HOST || '' });
@@ -301,7 +437,14 @@ export async function adminDetail(ctx, id) {
   if (!r) return null;
   const handoff = handoffText(r, { origin: ctx.config.APP_ORIGIN || '', repo: ctx.config.ISSUE_REPO || '' });
   const roadmapItems = await ctx.db.all("SELECT id, title, bucket FROM roadmap_items WHERE bucket != 'shipped' ORDER BY id DESC LIMIT 200", []);
-  return { report: r, errors: cleanErrors(r.errors), steps: parseSteps(r.change_steps), handoff, issueUrl: issueUrl(tracker(ctx), r, handoff), roadmapItems, noticesOn: noticesOn(ctx) };
+  const [duplicates, primary] = await Promise.all([
+    ctx.db.all('SELECT id, email, comment, created_at FROM feedback WHERE duplicate_of = ? ORDER BY id', [r.id]),
+    r.duplicate_of ? ctx.db.first('SELECT id, title, comment, status FROM feedback WHERE id = ?', [r.duplicate_of]) : null,
+  ]);
+  return {
+    report: r, errors: cleanErrors(r.errors), element: cleanElement(r.element), trail: cleanTrail(r.trail), tags: cleanTags(r.tags),
+    priorities: PRIORITIES, duplicates, primary, steps: parseSteps(r.change_steps), handoff, issueUrl: issueUrl(tracker(ctx), r, handoff), roadmapItems, noticesOn: noticesOn(ctx),
+  };
 }
 
 /** POST /admin/feedback/<id>/: the triage form. Fixed with a What changed note sends the notice once. */
@@ -313,6 +456,14 @@ export async function adminSave(ctx, request, adminEmail, id) {
     const ok = await addToRoadmap(ctx, r, f, adminEmail);
     return { status: 303, redirect: `/admin/feedback/${r.id}/?${ok ? 'linked=1' : 'e=road'}` };
   }
+  if (f.get('action') === 'merge') {
+    const into = await mergeReport(ctx, r.id, f.get('into'), adminEmail);
+    return { status: 303, redirect: into ? `/admin/feedback/${into}/?merged=${r.id}` : `/admin/feedback/${r.id}/?e=merge` };
+  }
+  if (f.get('action') === 'unmerge') {
+    await unmergeReport(ctx, r.id, adminEmail);
+    return { status: 303, redirect: `/admin/feedback/${r.id}/?unmerged=1` };
+  }
   const status = isStatus(f.get('status')) ? f.get('status') : r.status;
   let afterKey = r.after_shot_key, err = '';
   const after = f.get('after');
@@ -323,11 +474,14 @@ export async function adminSave(ctx, request, adminEmail, id) {
   }
   const kind = ['fix', 'feature'].includes(f.get('change_kind')) ? f.get('change_kind') : null;
   const steps = cleanSteps(f.get('change_steps'));
+  const tags = f.has('tags') ? cleanTags(f.get('tags')).join(',') || null : r.tags;
+  const prio = f.has('priority') ? (isPriority(f.get('priority')) ? f.get('priority') : null) : r.priority;
+  const who = f.has('assignee') ? str(f.get('assignee'), 320).toLowerCase() || null : r.assignee;
   await ctx.db.run(`UPDATE feedback SET status = ?, title = ?, staff_note = ?, change_note = ?, change_link = ?, after_shot_key = ?,
-    change_kind = ?, change_steps = ?, guide_url = ?, guide_title = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
+    change_kind = ?, change_steps = ?, guide_url = ?, guide_title = ?, priority = ?, tags = ?, assignee = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
   [status, str(f.get('title'), LIMITS.TITLE) || null, str(f.get('staff_note'), LIMITS.STAFF_NOTE) || null, str(f.get('change_note'), LIMITS.CHANGE_NOTE) || null,
     cleanChangeLink(f.get('change_link')), afterKey || null, kind, steps.length ? JSON.stringify(steps) : null,
-    cleanGuideUrl(f.get('guide_url'), list(ctx.config.GUIDE_ORIGINS)), str(f.get('guide_title'), LIMITS.GUIDE_TITLE) || null, adminEmail, iso(), r.id]);
+    cleanGuideUrl(f.get('guide_url'), list(ctx.config.GUIDE_ORIGINS)), str(f.get('guide_title'), LIMITS.GUIDE_TITLE) || null, prio, tags, who, adminEmail, iso(), r.id]);
   const notice = status === 'fixed' ? await notifyFixed(ctx, r.id) : '';
   const q = new URLSearchParams({ saved: '1', ...(notice && notice !== 'nothing due' ? { notice } : {}), ...(err ? { e: err } : {}) });
   return { status: 303, redirect: `/admin/feedback/${r.id}/?${q}` };
@@ -365,7 +519,7 @@ export async function shipRoadmapItem(ctx, itemId, { note, link } = {}, adminEma
 }
 
 export async function csv(ctx) {
-  const cols = ['id', 'created_at', 'email', 'side', 'kind', 'status', 'page', 'comment', 'title', 'staff_note'];
+  const cols = ['id', 'created_at', 'email', 'side', 'kind', 'status', 'priority', 'tags', 'assignee', 'duplicate_of', 'page', 'comment', 'title', 'staff_note'];
   const rows = await ctx.db.all(`SELECT ${cols.join(', ')} FROM feedback ORDER BY id DESC LIMIT 5000`, []);
   return { status: 200, body: toCsv([cols, ...rows.map(r => cols.map(c => r[c]))]),
     headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="feedback.csv"', 'cache-control': 'private, no-store' } };
@@ -394,7 +548,8 @@ const apiRow = (ctx, r) => {
     id: r.id, created_at: r.created_at, email: r.email, side: r.side, kind: r.kind, page: r.page, comment: r.comment, viewport: r.viewport,
     agent: r.agent, errors: cleanErrors(r.errors), status: r.status, title: r.title, staff_note: r.staff_note, change_note: r.change_note,
     change_link: r.change_link, change_kind: r.change_kind, change_steps: parseSteps(r.change_steps), guide_url: r.guide_url, guide_title: r.guide_title,
-    roadmap_item_id: r.roadmap_item_id, notice_result: r.notice_result,
+    roadmap_item_id: r.roadmap_item_id, notice_result: r.notice_result, element: cleanElement(r.element), trail: cleanTrail(r.trail),
+    priority: r.priority, tags: cleanTags(r.tags), assignee: r.assignee, duplicate_of: r.duplicate_of,
     shot_url: r.shot_key ? `${origin}/api/feedback/reports/${r.id}/shot` : null, admin_url: `${origin}/admin/feedback/${r.id}/`,
   };
 };
@@ -402,7 +557,7 @@ const apiRow = (ctx, r) => {
 /** GET /api/feedback/reports?status=new */
 export async function routineList(ctx, status = 'new') {
   if (!isStatus(status)) return { status: 422, json: { ok: false, error: 'unknown status' } };
-  const rows = await ctx.db.all('SELECT * FROM feedback WHERE status = ? ORDER BY id LIMIT 100', [status]);
+  const rows = await ctx.db.all('SELECT * FROM feedback WHERE status = ? AND duplicate_of IS NULL ORDER BY id LIMIT 100', [status]);
   return { status: 200, json: rows.map(r => apiRow(ctx, r)) };
 }
 
@@ -439,6 +594,11 @@ export async function routinePatch(ctx, id, body) {
   if (!body || typeof body !== 'object') return { status: 400, json: { ok: false, error: 'body must be JSON' } };
   if (body.status !== undefined && !isStatus(body.status)) return { status: 422, json: { ok: false, error: 'unknown status' } };
   if (body.change_kind != null && !['fix', 'feature'].includes(body.change_kind)) return { status: 422, json: { ok: false, error: "change_kind must be 'fix' or 'feature'" } };
+  if (body.priority != null && !isPriority(body.priority)) return { status: 422, json: { ok: false, error: "priority must be 'p1', 'p2' or 'p3'" } };
+  if (body.duplicate_of != null) {
+    const into = await mergeReport(ctx, r.id, body.duplicate_of, ctx.config.ROUTINE_NAME || 'feedback review');
+    if (!into) return { status: 422, json: { ok: false, error: 'duplicate_of must be another report' } };
+  } else if (body.duplicate_of === null) await unmergeReport(ctx, r.id, ctx.config.ROUTINE_NAME || 'feedback review');
   const guide = body.guide_url == null ? body.guide_url : cleanGuideUrl(body.guide_url, list(ctx.config.GUIDE_ORIGINS));
   if (body.guide_url && !guide) return { status: 422, json: { ok: false, error: 'guide_url must be a page on GUIDE_ORIGINS' } };
   const text = (k, n) => (body[k] === undefined ? undefined : body[k] === null ? null : str(body[k], n) || null);
@@ -447,7 +607,10 @@ export async function routinePatch(ctx, id, body) {
     status: body.status, title: text('title', LIMITS.TITLE), staff_note: text('staff_note', LIMITS.STAFF_NOTE),
     change_note: text('change_note', LIMITS.CHANGE_NOTE), change_link: body.change_link === undefined ? undefined : cleanChangeLink(body.change_link),
     roadmap_item_id: body.roadmap_item_id, change_kind: body.change_kind, change_steps: steps, guide_url: guide, guide_title: text('guide_title', LIMITS.GUIDE_TITLE),
+    priority: body.priority, tags: body.tags === undefined ? undefined : body.tags === null ? null : cleanTags(body.tags).join(',') || null,
+    assignee: body.assignee === undefined ? undefined : body.assignee === null ? null : str(body.assignee, 320).toLowerCase() || null,
   }).filter(([, val]) => val !== undefined);
+  if (!next.length && body.duplicate_of !== undefined) return { status: 200, json: { ok: true, notice: 'nothing due' } };
   if (!next.length) return { status: 422, json: { ok: false, error: 'nothing to change' } };
   await ctx.db.run(`UPDATE feedback SET ${next.map(([k]) => `${k} = ?`).join(', ')}, updated_by = ?, updated_at = ? WHERE id = ?`,
     [...next.map(([, val]) => val), ctx.config.ROUTINE_NAME || 'feedback review', iso(), r.id]);
@@ -502,4 +665,4 @@ export function newReportEmail(ctx, r) {
   };
 }
 
-export { KINDS, STATES, BUCKETS, LIMITS };
+export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS };
