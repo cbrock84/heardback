@@ -7,6 +7,10 @@ hide anything private, and send it with the page address and the errors the page
 triages it, and when the fix or feature goes live, the reporter gets one email and a banner that says
 "Your feedback #N is in." That last step is the point: people keep reporting when they hear back.
 
+**Try it:** [heardback-demo.chrisbrockllc.com](https://heardback-demo.chrisbrockllc.com). You get a
+private sandbox with sample reports. Send feedback, triage it on the board, mark it Fixed, and read the
+email in the Outbox. Nothing is emailed for real, and each sandbox is deleted after an hour.
+
 ## What you get
 
 - **Capture**: one-click screenshot of what is on screen, with Pen, Box and Hide (solid redaction),
@@ -28,6 +32,38 @@ triages it, and when the fix or feature goes live, the reporter gets one email a
 - **Housekeeping**: new-report alerts to admins, page usage counts, and retention (screenshots
   deleted 180 days after a report closes).
 
+## Run it yourself
+
+The standalone app runs Heardback as its own site: the reporter pages, the board and the admin
+screens, plus a sample page with the widget so you can try it end to end. It has no npm dependencies.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/cbrock84/heardback)
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/cbrock84/heardback)
+
+| Where | How |
+|---|---|
+| Cloudflare | Use the button. It creates the Worker, a D1 database and an R2 bucket, and asks for `APP_SECRET` and `ADMIN_PASSWORD`. Or run `npx wrangler deploy` (config in `wrangler.jsonc`). |
+| Render | Use the button. It reads `render.yaml`: a Docker web service with a disk for the database and screenshots. Pick an instance type that supports disks. |
+| Railway | New Project > Deploy from GitHub repo > `cbrock84/heardback`. It builds the `Dockerfile` (`railway.json`). Add a volume mounted at `/data`, set `APP_SECRET` and `ADMIN_PASSWORD`, then generate a domain. |
+| Docker | `cp .env.example .env`, fill in `APP_SECRET` and `ADMIN_PASSWORD`, then `docker compose up -d` and open http://localhost:3000. |
+| Node 22.5+ | `APP_SECRET=$(openssl rand -hex 32) ADMIN_PASSWORD=choose-one npm start` |
+
+Sign in with your email and the admin password to reach the board. Settings are in `.env.example`.
+`npm run demo` starts it in demo mode (private hourly sandboxes and an on-page outbox instead of
+email), which is what the public demo runs.
+
+Two things to know before using it for real:
+
+- **Sign-in.** The built-in sign-in takes any email, so it is for trying Heardback out. For real use,
+  put the app behind your own sign-in (an identity-aware proxy) and set `TRUSTED_EMAIL_HEADER` to the
+  header that carries the person's email, or embed the kit in your own app (below).
+- **Email.** Set `EMAIL_WEBHOOK_URL` and Heardback POSTs each message as JSON
+  (`{from, to, subject, html, text}`) to your mail service or a small relay. Without it, emails go to
+  the log.
+
+The widget sends reports to the site it is on, so it lives on the standalone app's own pages. To
+collect feedback inside your product, embed the kit as described next.
+
 ## How it is built
 
 Heardback is a **porting kit**, not a framework plugin. The reference server is plain JavaScript
@@ -37,16 +73,17 @@ storage, auth, email and error log. The browser widget is vanilla JavaScript wit
 coding agent and port it to your stack.
 
 ```
+app/         standalone app: router, pages, demo sandbox, Node and Cloudflare entry points
 client/      widget (feedback.js, widget.html, feedback.css)
 server/      feedback-core.js (pure helpers), feedback-server.js (handlers)
-migrations/  sqlite.sql, postgres.sql
+migrations/  sqlite.sql, postgres.sql, upgrade-2.1.sql, app.sql (standalone app only)
 routine/     feedback-cli.sh, review-prompt.md (optional scheduled review)
 examples/    SQLite and Postgres db adapters
 docs/        GUIDE.md: behavior, endpoints, security rules, install checklist, acceptance tests
 test/        node:test suites (SQLite and Postgres)
 ```
 
-## Quick start
+## Embed it in your app
 
 1. Run the migration for your database (`migrations/sqlite.sql` or `migrations/postgres.sql`). Upgrading
    from 2.0: run `migrations/upgrade-2.1.sql`.

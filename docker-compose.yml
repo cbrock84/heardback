@@ -1,0 +1,13 @@
+# docker compose up -d   then open http://localhost:3000
+# Put your settings in a .env file next to this one (copy .env.example).
+services:
+  heardback:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file: .env
+    volumes:
+      - heardback-data:/data
+    restart: unless-stopped
+volumes:
+  heardback-data:

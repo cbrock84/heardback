@@ -5,10 +5,22 @@
   "private": true,
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=22.5" },
-  "scripts": {
-    "test": "node --test test/*.test.js",
-    "bundle": "node scripts/bundle.mjs"
+  "engines": {
+    "node": ">=22.5"
   },
-  "keywords": ["feedback", "bug-report", "screenshot", "triage", "changelog", "close-the-loop"]
+  "scripts": {
+    "start": "node app/node.js",
+    "demo": "DEMO=true node app/node.js",
+    "test": "node --test test/*.test.js",
+    "bundle": "node scripts/bundle.mjs",
+    "assets": "node scripts/assets.mjs"
+  },
+  "keywords": [
+    "feedback",
+    "bug-report",
+    "screenshot",
+    "triage",
+    "changelog",
+    "close-the-loop"
+  ]
 }

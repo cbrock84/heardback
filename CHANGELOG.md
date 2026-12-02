@@ -2,6 +2,17 @@
 
 ## 2.1.0 (unreleased)
 
+### Added (standalone app)
+- `app/`: run Heardback as its own site with `npm start`: sign-in, reporter pages, board, list, detail,
+  admin roadmap, and a sample page with the widget. No npm dependencies.
+- Runs on Node (SQLite file, screenshots on disk) or Cloudflare Workers (D1, R2), with a Dockerfile,
+  docker-compose, `render.yaml`, `railway.json`, `wrangler.jsonc`, and Deploy buttons.
+- Demo mode: a private sandbox per visitor with sample reports, an on-page outbox instead of email,
+  rate limits, and every sandbox deleted after an hour.
+- Rate limits on every write, a strict CSP on every page, signed cookies, and `TRUSTED_EMAIL_HEADER`
+  for running behind your own sign-in.
+- `ctx.scope = { orgId }` limits the admin list and board to one organization's reports.
+
 ### Added
 - Element picker: "Point at it on the page" picks the exact element. The report stores its stable
   selector (test id, id, labelled attribute, or a short path), visible text, and its box in the

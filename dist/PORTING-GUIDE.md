@@ -43,6 +43,7 @@ keep the behavior, limits and wording.
 24. Lessons from production
 25. Review links
 26. Element picker, trail and the board
+27. The standalone app
 
 ---
 
@@ -824,6 +825,34 @@ duplicate of another (`duplicate_of`). Duplicates leave the board, the list and 
 list; the report that stays shows "+N merged" and lists them. When the report that stays gets its
 closure notice, every open duplicate becomes Fixed with the same What changed fields and its
 reporter gets their own notice, once. **Unmerge** puts it back.
+
+---
+
+## 27. The standalone app
+
+`app/` wires the handlers into a complete site, for trying Heardback and for teams that want it as its
+own service. `app/handler.js` is one Web-standard `Request → Response` router; `app/node.js` runs it on
+Node (SQLite file and screenshots under `DATA_DIR`), `app/worker.js` on Cloudflare Workers (D1, R2,
+static assets, a 10-minute cron). Both create their tables on start (`migrations/sqlite.sql`, then
+`migrations/app.sql`, then the 2.1 upgrade, skipping columns that exist).
+
+- **Identity.** A signed, HttpOnly cookie holds the email entered on `/signin`. The admin password
+  (`ADMIN_PASSWORD`, compared in constant time) or `ADMIN_EMAILS` makes an admin. With
+  `TRUSTED_EMAIL_HEADER`, an upstream sign-in proxy names the person instead.
+- **Writes.** Every POST needs a same-origin `Origin` (the review API excepted) and passes a rate
+  limit kept in `hb_rate`: sends 30 per 10 minutes per address (10 in the demo), other writes 600 (120).
+- **Pages.** Every page sends `script-src 'self'; style-src 'self'` with no inline code, and escapes
+  every value.
+- **Email.** `EMAIL_WEBHOOK_URL` receives `{from, to, subject, html, text}` as JSON; without it,
+  messages go to the log.
+- **Scope.** `ctx.scope = { orgId }` limits `adminList()` and `adminBoard()` to one organization. The
+  router also checks the organization before any detail, save, move, merge or screenshot.
+- **Demo mode** (`DEMO=true`). Each visitor gets a signed one-hour cookie and a sandbox (`org_id`
+  `v-<id>`) seeded with six sample reports; they are the admin of that sandbox only. Alerts and
+  closure notices go to `hb_outbox` and show on `/outbox/`; nothing is sent. CSV, the review API and
+  roadmap changes are off. New sandboxes are limited to 20 per address per hour. The wipe, every 10
+  minutes, deletes each sandbox an hour after it was made, with its screenshots, emails and page
+  counts. Pages send `noindex`.
 
 ---
 
@@ -1967,6 +1996,7 @@ function filterSql(ctx, f = {}, adminEmail = '') {
   const who = String(f.assignee || '').trim().toLowerCase();
   if (who === 'none') where.push('assignee IS NULL');
   else if (who) { where.push('assignee = ?'); args.push(who === 'me' ? String(adminEmail).toLowerCase() : who); }
+  if (ctx.scope?.orgId != null) { where.push('org_id = ?'); args.push(String(ctx.scope.orgId)); } // optional: one tenant's reports only
   if (!['1', 'true', true].includes(f.dupes)) where.push('duplicate_of IS NULL');
   for (const word of String(f.q || '').slice(0, LIMITS.SEARCH).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
     const like = `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;
