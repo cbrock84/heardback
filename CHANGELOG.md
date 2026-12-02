@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.0 (unreleased)
+## 2.1.0 (2026-12-08)
 
 ### Added (standalone app)
 - `app/`: run Heardback as its own site with `npm start`: sign-in, reporter pages, board, list, detail,

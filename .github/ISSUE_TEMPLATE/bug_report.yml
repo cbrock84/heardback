@@ -1,0 +1,38 @@
+name: Bug report
+description: Something in Heardback doesn't work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Where it runs
+      options:
+        - Standalone app on Node
+        - Docker
+        - Cloudflare Workers
+        - Embedded in my own app
+        - The public demo
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: 2.1.0
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and OS (for widget problems)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors or logs
+      description: Remove secrets, tokens and personal data first.
+      render: text
