@@ -3,8 +3,21 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHandler } from '../app/handler.js';
-import { wipeDemo } from '../app/demo.js';
+import { wipeDemo, seedVisitor } from '../app/demo.js';
 import { sqliteDb, memoryFiles } from '../examples/sqlite-adapter.js';
+
+test('demo: the wipe clears a busy hour in batches with few queries', async () => {
+  const a = app({ DEMO: 'true' });
+  for (let i = 0; i < 200; i++) await seedVisitor(a.db, `b${i}`);
+  await a.files.put('feedback/v-b7/1-shot.jpg', JPEG, 'image/jpeg');
+  await a.db.run("UPDATE feedback SET shot_key = 'feedback/v-b7/1-shot.jpg' WHERE org_id = 'v-b7'", []);
+  await a.db.run('UPDATE hb_visitors SET created_at = ?', ['2000-01-01T00:00:00.000Z']);
+  let n = 0; const db = {}; for (const k of ['all', 'first', 'run', 'insert']) db[k] = (...x) => { n++; return a.db[k](...x); };
+  assert.deepEqual(await wipeDemo(db, a.files), { wiped: 200 });
+  assert.ok(n < 50, `queries: ${n}`);
+  assert.equal((await a.db.first("SELECT COUNT(*) AS n FROM feedback WHERE org_id LIKE 'v-%'", [])).n, 0);
+  assert.equal(a.files.map.size, 0);
+});
 
 const O = 'https://fb.example.com';
 const read = f => readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');

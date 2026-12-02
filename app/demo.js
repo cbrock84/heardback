@@ -56,28 +56,34 @@ export async function ensureRoadmap(db) {
 /**
  * The wipe (run every 10 minutes): each sandbox is deleted an hour after it was made, with its
  * screenshots, emails and page counts. The visitor's cookie expires at the same time.
+ * Sandboxes go in batches with one statement per table, so a busy hour costs a few dozen queries
+ * per run instead of several per sandbox (D1 caps queries per invocation).
  */
-export async function wipeDemo(db, files, maxAgeMinutes = 60) {
-  const old = await db.all('SELECT id FROM hb_visitors WHERE created_at < ? LIMIT 500', [ago(maxAgeMinutes)]);
-  for (const { id } of old) {
-    const org = `v-${id}`, email = `visitor-${id}@demo.invalid`;
-    for (const r of await db.all('SELECT shot_key, after_shot_key FROM feedback WHERE org_id = ?', [org])) {
-      for (const k of [r.shot_key, r.after_shot_key]) if (k) await files.delete(k).catch(() => {});
-    }
-    await db.run('UPDATE feedback SET duplicate_of = NULL WHERE org_id = ?', [org]);
-    await db.run('DELETE FROM feedback WHERE org_id = ?', [org]);
-    await db.run('DELETE FROM hb_outbox WHERE org_id = ?', [org]);
-    const logo = await db.first("SELECT v FROM hb_settings WHERE scope = ? AND k = 'logo_key'", [org]).catch(() => null);
-    if (logo?.v) await files.delete(logo.v).catch(() => {});
-    await db.run('DELETE FROM hb_settings WHERE scope = ?', [org]);
-    await db.run('DELETE FROM feedback_views WHERE email = ?', [email]);
-    await db.run('DELETE FROM feedback_strip_hidden WHERE email = ?', [email]);
-    await db.run('DELETE FROM hb_visitors WHERE id = ?', [id]);
+export async function wipeDemo(db, files, maxAgeMinutes = 60, { batch = 90, maxBatches = 6 } = {}) {
+  let wiped = 0;
+  for (let n = 0; n < maxBatches; n++) {
+    const ids = (await db.all('SELECT id FROM hb_visitors WHERE created_at < ? ORDER BY created_at LIMIT ?', [ago(maxAgeMinutes), batch])).map(r => r.id);
+    if (!ids.length) break;
+    const orgs = ids.map(id => `v-${id}`), emails = ids.map(id => `visitor-${id}@demo.invalid`);
+    const qs = ids.map(() => '?').join(', ');
+    const shots = await db.all(`SELECT shot_key, after_shot_key FROM feedback WHERE org_id IN (${qs}) AND (shot_key IS NOT NULL OR after_shot_key IS NOT NULL)`, orgs);
+    const logos = await db.all(`SELECT v FROM hb_settings WHERE scope IN (${qs}) AND k = 'logo_key'`, orgs).catch(() => []);
+    const keys = [...shots.flatMap(r => [r.shot_key, r.after_shot_key]), ...logos.map(r => r.v)].filter(Boolean);
+    await Promise.all(keys.map(k => Promise.resolve(files.delete(k)).catch(() => {})));
+    await db.run(`UPDATE feedback SET duplicate_of = NULL WHERE org_id IN (${qs})`, orgs);
+    await db.run(`DELETE FROM feedback WHERE org_id IN (${qs})`, orgs);
+    await db.run(`DELETE FROM hb_outbox WHERE org_id IN (${qs})`, orgs);
+    await db.run(`DELETE FROM hb_settings WHERE scope IN (${qs})`, orgs);
+    await db.run(`DELETE FROM feedback_views WHERE email IN (${qs})`, emails);
+    await db.run(`DELETE FROM feedback_strip_hidden WHERE email IN (${qs})`, emails);
+    await db.run(`DELETE FROM hb_visitors WHERE id IN (${qs})`, ids);
+    wiped += ids.length;
+    if (ids.length < batch) break;
   }
   await db.run('DELETE FROM feedback_errors', []);
   await db.run('DELETE FROM hb_rate WHERE win < ?', [Math.floor(Date.now() / 1000 / 3600) - 2]);
   await ensureRoadmap(db);
-  return { wiped: old.length };
+  return { wiped };
 }
 
 /** Housekeeping outside the demo: old rate-limit windows. */

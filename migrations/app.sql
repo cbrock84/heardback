@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS hb_visitors (           -- demo mode: one sandbox per
   id         TEXT PRIMARY KEY,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS hb_visitors_age ON hb_visitors (created_at);
 
 CREATE TABLE IF NOT EXISTS hb_settings (           -- branding and app settings; scope 'global', or a demo sandbox
   scope TEXT NOT NULL,
