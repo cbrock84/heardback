@@ -345,6 +345,7 @@ function filterSql(ctx, f = {}, adminEmail = '') {
   const who = String(f.assignee || '').trim().toLowerCase();
   if (who === 'none') where.push('assignee IS NULL');
   else if (who) { where.push('assignee = ?'); args.push(who === 'me' ? String(adminEmail).toLowerCase() : who); }
+  if (ctx.scope?.orgId != null) { where.push('org_id = ?'); args.push(String(ctx.scope.orgId)); } // optional: one tenant's reports only
   if (!['1', 'true', true].includes(f.dupes)) where.push('duplicate_of IS NULL');
   for (const word of String(f.q || '').slice(0, LIMITS.SEARCH).toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5)) {
     const like = `%${word.replace(/[\\%_]/g, c => `\\${c}`)}%`;

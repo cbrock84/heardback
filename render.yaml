@@ -1,0 +1,18 @@
+# Render Blueprint for the Deploy to Render button. The disk keeps the database and screenshots,
+# so pick an instance type that supports persistent disks.
+services:
+  - type: web
+    name: heardback
+    runtime: docker
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_SECRET
+        generateValue: true
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: TRUST_PROXY
+        value: "true"
+    disk:
+      name: heardback-data
+      mountPath: /data
+      sizeGB: 1

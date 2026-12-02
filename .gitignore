@@ -1,3 +1,9 @@
 node_modules/
 .DS_Store
 *.db
+data/
+.dev.vars
+.wrangler/
+app/public/feedback.js
+app/public/feedback.css
+wrangler.demo.jsonc
