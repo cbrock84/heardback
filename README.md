@@ -7,6 +7,8 @@ hide anything private, and send it with the page address and the errors the page
 triages it, and when the fix or feature goes live, the reporter gets one email and a banner that says
 "Your feedback #N is in." That last step is the point: people keep reporting when they hear back.
 
+![Report a bug, triage it, mark it fixed, and the reporter hears back](docs/media/heardback-loop.gif)
+
 **Try it:** [heardback-demo.chrisbrockllc.com](https://heardback-demo.chrisbrockllc.com). You get a
 private sandbox with sample reports. Send feedback, triage it on the board, mark it Fixed, and read the
 email in the Outbox. Nothing is emailed for real, and each sandbox is deleted after an hour.
