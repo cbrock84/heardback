@@ -191,3 +191,18 @@ test('demo: branding and settings stay in the visitor sandbox, no webhook', asyn
   await wipeDemo(a.db, a.files);
   assert.equal((await a.db.first('SELECT COUNT(*) AS n FROM hb_settings', [])).n, 0);
 });
+
+test('keyboard and view helpers: shortcuts sheet, list/board toggle keeps filters, people list, triage anchor', async () => {
+  const a = await signedInAdmin({ ADMIN_EMAILS: 'boss@example.com' });
+  await a.req('/feedback/send', { method: 'POST', form: { comment: 'Broken export', page: '/' } });
+  await a.req('/admin/feedback/bulk', { method: 'POST', form: { ids: ['1'], assignee: 'dev@example.com' } });
+  const list = await (await a.req('/admin/feedback/?status=new&tag=billing&q=export')).text();
+  assert.match(list, /<dialog class="keys"/);
+  assert.match(list, /href="\/admin\/feedback\/board\/\?q=export&amp;tag=billing"/);
+  assert.match(list, /<option value="boss@example.com">/);
+  assert.match(list, /<option value="dev@example.com">/);
+  const board = await (await a.req('/admin/feedback/board/')).text();
+  assert.match(board, /data-status="new"/);
+  assert.match(board, /<article class="tile" draggable="true" data-id="1">/);
+  assert.match(await (await a.req('/admin/feedback/1/')).text(), /id="triage"/);
+});

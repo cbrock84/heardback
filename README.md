@@ -24,6 +24,8 @@ email in the Outbox. Nothing is emailed for real, and each sandbox is deleted af
   tracker, a private staff note, and CSV export.
 - **Admin dashboard**: an overview (new this week, open, median days to fix, reporters told, a
   30-day chart), bulk edits on the list, and help text in "i" hovers instead of under every field.
+- **Keyboard triage**: a command menu (Ctrl/Cmd+K), j/k to move, 1 to 5 to set the state, e to
+  edit, Shift-click to select a range, and drag-and-drop on the board. Press ? for the full list.
 - **Branding**: product name, color and logo for the admin and the emails, plus sender name,
   sign-off, support address and footer, with a live email preview and a "Send me a test" button.
 - **Webhook**: each new report is POSTed as JSON with a `text` line, so a Slack or Teams incoming

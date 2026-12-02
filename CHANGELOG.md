@@ -17,6 +17,11 @@
   "i" hovers.
 - Bulk edits on the reports list: state, priority, assignee and a tag for every selected report.
   Moving to Fixed skips reports without a What changed note.
+- Keyboard and speed: a command menu (Ctrl/Cmd+K or /) for pages, filters, a report number or a
+  search; j and k to move through the list or board, 1 to 5 to set the state, e to jump to triage,
+  x to select; ? lists every shortcut. Shift-click selects a range on the list.
+- Board cards drag between columns (Alt with an arrow key moves a focused card). A List / Board
+  toggle keeps the current filters. Assignee fields suggest admins and existing assignees.
 - Settings page: product name, brand color and logo (admin and emails), sender name, sign-off,
   support email and email footer, stored in the database (`hb_settings`). A live preview of the
   fixed email and a "Send me a test" button.

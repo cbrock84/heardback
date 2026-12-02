@@ -198,16 +198,17 @@ export function createHandler(env) {
       const scope = demo ? ' AND org_id = ?' : '', sa = demo ? [who.orgId] : [];
       const own = async id => { const r = await env.db.first('SELECT org_id FROM feedback WHERE id = ?', [Number(id)]); return r && (!demo || r.org_id === who.orgId); };
       const newCount = Number((await env.db.first(`SELECT COUNT(*) AS n FROM feedback WHERE status = 'new' AND duplicate_of IS NULL${scope}`, sa))?.n || 0);
-      const view = (o, status = 200) => html(A.shell({ brand, brandVersion: brand.brand_color.slice(1) + (brand.logo_v || ''), demo, email: admin, newCount, q: f.q || '', flash: flashFor(q), ...o }),
+      const people = [...new Set([...admins, ...(await env.db.all(`SELECT DISTINCT assignee FROM feedback WHERE assignee IS NOT NULL${scope} ORDER BY assignee LIMIT 50`, sa)).map(r => r.assignee)])].filter(p => p !== 'me');
+      const view = (o, status = 200) => html(A.shell({ brand, people, brandVersion: brand.brand_color.slice(1) + (brand.logo_v || ''), demo, email: admin, newCount, q: f.q || '', flash: flashFor(q), ...o }),
         status, { ...SECURITY, ...(demo ? NOINDEX : {}), 'cache-control': 'no-store', ...(set.length ? { 'set-cookie': set[0] } : {}) });
       const missing = () => view({ title: 'Not found', active: '', body: '<div class="empty"><p>That report is not here.</p><p><a class="btn" href="/admin/feedback/">Back to reports</a></p></div>' }, 404);
 
       if (path === '/admin' || path === '/admin/') return view({ title: 'Overview', active: 'overview', body: A.overviewPage(await overviewData(env.db, scope, sa)) });
       if (path === '/admin/feedback/') {
         const d = await s.adminList(ctx, f, admin);
-        return view({ title: 'Reports', active: 'list', crumb: d.status ? esc(s.STATES[d.status]) : '', body: A.listPage({ ...d, back: path + url.search, csv: !demo }) });
+        return view({ title: 'Reports', active: 'list', viewQs: viewQs(url), crumb: d.status ? esc(s.STATES[d.status]) : '', body: A.listPage({ ...d, back: path + url.search, csv: !demo }) });
       }
-      if (path === '/admin/feedback/board/') return view({ title: 'Board', active: 'board', body: A.boardPage(await s.adminBoard(ctx, f, admin), path + url.search) });
+      if (path === '/admin/feedback/board/') return view({ title: 'Board', active: 'board', viewQs: viewQs(url), body: A.boardPage(await s.adminBoard(ctx, f, admin), path + url.search) });
       if (path === '/admin/feedback/feedback.csv') return out(demo ? { status: 403, body: 'Turned off in the demo.' } : await s.csv(ctx));
       if (path === '/admin/feedback/bulk' && method === 'POST') return out(await bulkEdit(ctx, await req.formData(), admin, own));
       if (path === '/admin/roadmap/') {
@@ -284,6 +285,14 @@ async function scopedKnown(ctx, demo, who) {
 }
 
 const esc = P.esc;
+
+/** The list and board share filters, apart from the state (the board shows every state). */
+function viewQs(url) {
+  const q = new URLSearchParams();
+  for (const k of ['q', 'kind', 'priority', 'tag', 'assignee']) if (url.searchParams.get(k)) q.set(k, url.searchParams.get(k));
+  const s = q.toString();
+  return s ? `?${s}` : '';
+}
 
 /** Admin flash line from the redirect's query string. */
 function flashFor(q) {
