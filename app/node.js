@@ -12,6 +12,7 @@ import { sweep, purgeRetention } from '../server/feedback-server.js';
 import { createHandler } from './handler.js';
 import { wipeDemo, ensureRoadmap, pruneRates } from './demo.js';
 import { webhookEmail, appConfig, statements } from './email.js';
+import { brandedJobCtx } from './settings.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env;
@@ -38,7 +39,7 @@ const files = {
 const email = webhookEmail(env);
 
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const ASSETS = { 'feedback.js': 'client/feedback.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
+const ASSETS = { 'feedback.js': 'client/feedback.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'admin.css': 'app/public/admin.css', 'admin.js': 'app/public/admin.js', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
 const asset = async name => (ASSETS[name] ? { body: await readFile(join(ROOT, ASSETS[name])), type: TYPES[name.split('.').pop()] } : null);
 
 const config = appConfig(env);
@@ -56,7 +57,7 @@ const handle = createHandler({
 const ctx = { db, files, email, config, background: p => p };
 const demo = ['true', '1'].includes(String(config.DEMO));
 if (demo) { await ensureRoadmap(db); setInterval(() => wipeDemo(db, files).catch(e => console.error('wipe', e)), 10 * 6e4).unref(); }
-setInterval(() => sweep(ctx).catch(e => console.error('sweep', e)), 5 * 6e4).unref();
+setInterval(async () => sweep(await brandedJobCtx(ctx)).catch(e => console.error('sweep', e)), 5 * 6e4).unref();
 setInterval(() => { purgeRetention(ctx).catch(e => console.error('retention', e)); pruneRates(db).catch(() => {}); }, 24 * 3600e3).unref();
 
 const server = createServer(async (req, res) => {

@@ -12,6 +12,22 @@
 - Rate limits on every write, a strict CSP on every page, signed cookies, and `TRUSTED_EMAIL_HEADER`
   for running behind your own sign-in.
 - `ctx.scope = { orgId }` limits the admin list and board to one organization's reports.
+- Admin dashboard: sidebar layout with light and dark modes, an Overview page (new this week, open,
+  median days to fix, reporters told, reports per day for 30 days, latest reports), and field help in
+  "i" hovers.
+- Bulk edits on the reports list: state, priority, assignee and a tag for every selected report.
+  Moving to Fixed skips reports without a What changed note.
+- Keyboard and speed: a command menu (Ctrl/Cmd+K or /) for pages, filters, a report number or a
+  search; j and k to move through the list or board, 1 to 5 to set the state, e to jump to triage,
+  x to select; ? lists every shortcut. Shift-click selects a range on the list.
+- Board cards drag between columns (Alt with an arrow key moves a focused card). A List / Board
+  toggle keeps the current filters. Assignee fields suggest admins and existing assignees.
+- Settings page: product name, brand color and logo (admin and emails), sender name, sign-off,
+  support email and email footer, stored in the database (`hb_settings`). A live preview of the
+  fixed email and a "Send me a test" button.
+- New report webhook: JSON with a `text` line, so Slack and Teams incoming webhooks work as is.
+  HTTPS only; off in the demo.
+- Emails take an optional logo (`EMAIL_LOGO_URL`) and footer (`EMAIL_FOOTER`).
 
 ### Added
 - Element picker: "Point at it on the page" picks the exact element. The report stores its stable

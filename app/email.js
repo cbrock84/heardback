@@ -1,5 +1,8 @@
 // Email for the standalone app: POST JSON to EMAIL_WEBHOOK_URL (your mail service or a small relay),
 // or, with no URL set, write the message to the log. Returns true when the message was accepted.
+/** "Name <address>" when a sender name is set and EMAIL_FROM is a bare address. */
+const fromLine = (addr = '', name = '') => (name && addr && !addr.includes('<') ? `${String(name).replace(/["<>\r\n]/g, '')} <${addr}>` : addr);
+
 export function webhookEmail(cfg, log = console.log) {
   return {
     send: async m => {
@@ -7,7 +10,7 @@ export function webhookEmail(cfg, log = console.log) {
       const res = await fetch(cfg.EMAIL_WEBHOOK_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json', ...(cfg.EMAIL_WEBHOOK_TOKEN ? { authorization: `Bearer ${cfg.EMAIL_WEBHOOK_TOKEN}` } : {}) },
-        body: JSON.stringify({ from: cfg.EMAIL_FROM || '', to: m.to, subject: m.subject, html: m.html, text: m.text }),
+        body: JSON.stringify({ from: fromLine(cfg.EMAIL_FROM, m.fromName), to: m.to, subject: m.subject, html: m.html, text: m.text }),
       }).catch(() => null);
       return !!res?.ok;
     },

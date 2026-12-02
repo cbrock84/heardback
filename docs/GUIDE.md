@@ -178,6 +178,8 @@ Switches default **off** or empty. Read them from env or the host's settings sto
 | `TEAM_SIGNATURE` | `The {APP_NAME} team` | Email sign-off. |
 | `SUPPORT_EMAIL` | empty | Shown in the "Something still not right?" line of the email. |
 | `EMAIL_ACCENT` | `#1f2937` | Button and accent color in emails. |
+| `EMAIL_LOGO_URL` | empty | An https image shown at the top of every email, 32 pixels tall. |
+| `EMAIL_FOOTER` | empty | Plain text under every email: company name, address or a help link. |
 | `GUIDE_ORIGINS` | empty | Comma-separated https origins allowed for `guide_url` (the host's docs site). |
 | `ISSUE_PROVIDER` | `github` | `github`, `gitlab` or `custom`. |
 | `ISSUE_REPO` | empty | `owner/repo`. Empty hides "Open as issue" (unless `custom`). |

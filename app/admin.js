@@ -1,0 +1,203 @@
+// Admin screens: a dashboard shell (sidebar, top bar), overview, board, reports list with bulk
+// edits, report detail, roadmap, and settings (branding, email, webhook). Field help lives in
+// "i" hovers, not under the fields. Every value is escaped; no inline scripts or styles.
+import { KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES } from '../server/feedback-core.js';
+import { esc } from './pages.js';
+import { FIELDS } from './settings.js';
+
+const when = v => (v ? esc(String(v).slice(0, 16).replace('T', ' ')) : '');
+const ago = v => {
+  if (!v) return '';
+  const m = Math.round((Date.now() - Date.parse(v)) / 6e4);
+  const t = m < 1 ? 'just now' : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.round(m / 60)}h ago` : `${Math.round(m / 1440)}d ago`;
+  return `<time datetime="${esc(v)}" title="${when(v)} UTC">${t}</time>`;
+};
+const qs = o => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)).toString();
+const initial = email => esc((String(email || '').match(/[a-z]/i)?.[0] || '?').toUpperCase());
+
+const ICON = {
+  overview: '<path d="M3 13h8V3H3zM13 21h8V11h-8zM3 21h8v-6H3zM13 3v6h8V3z"/>',
+  board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  roadmap: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  outbox: '<path d="M4 4h16v16H4z"/><path d="m4 7 8 6 8-6"/>',
+  app: '<path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>',
+};
+const icon = (name, cls = 'ico') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICON[name]}</svg>`;
+
+/** The "i" hover: shows on hover and keyboard focus; screen readers get the text as the label. */
+export const info = text => `<span class="i" tabindex="0" role="img" aria-label="${esc(text)}"><span aria-hidden="true">i</span><span class="tip" aria-hidden="true">${esc(text)}</span></span>`;
+const field = (label, help, control) => `<label class="field"><span class="lbl">${esc(label)}${help ? info(help) : ''}</span>${control}</label>`;
+
+const STATE_CLS = { new: 'blue', known: 'amber', planned: 'violet', fixed: 'green', closed: 'gray' };
+const pill = st => `<span class="pill ${STATE_CLS[st] || 'gray'}">${esc(STATES[st] || st)}</span>`;
+const prio = p => (p ? `<span class="prio prio-${esc(p)}" title="${esc(PRIORITIES[p])}">${esc(p.toUpperCase())}</span>` : '');
+const tags = t => (t || []).map(x => `<span class="tag">${esc(x)}</span>`).join('');
+
+export function shell(o) {
+  const nav = [['overview', '/admin/', 'Overview'], ['board', '/admin/feedback/board/', 'Board'], ['list', '/admin/feedback/', 'Reports'], ['roadmap', '/admin/roadmap/', 'Roadmap'], ['settings', '/admin/settings/', 'Settings']];
+  if (o.demo) nav.push(['outbox', '/outbox/', 'Outbox']);
+  const b = o.brand;
+  const logo = b.logo_key ? `<img src="/brand/logo?v=${esc(b.logo_v)}" alt="" class="logo">` : `<span class="mark" aria-hidden="true">${esc(b.brand_name.charAt(0).toUpperCase())}</span>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${esc(o.title)} · ${esc(b.brand_name)}</title><link rel="stylesheet" href="/assets/admin.css"><link rel="stylesheet" href="/brand.css?v=${esc(o.brandVersion)}"><script type="module" src="/assets/admin.js"></script></head>
+<body class="admin"><div class="shell">
+<aside class="side"><a class="brand" href="/admin/">${logo}<span>${esc(b.brand_name)}</span></a>
+<nav aria-label="Admin">${nav.map(([ic, href, label]) => `<a href="${href}"${o.active === ic ? ' aria-current="page"' : ''}>${icon(ic)}<span>${label}</span>${ic === 'board' && o.newCount ? `<span class="count">${Number(o.newCount)}</span>` : ''}</a>`).join('')}</nav>
+<div class="side-foot"><a href="/">${icon('app')}<span>Open sample page</span></a><div class="me"><span class="avatar">${initial(o.email)}</span><span class="who">${esc(o.email)}</span></div>
+${o.demo ? '<p class="demo-note">Demo sandbox. Deleted an hour after you arrived.</p>' : '<form method="post" action="/signout"><button class="link">Sign out</button></form>'}</div></aside>
+<div class="main"><header class="bar"><div><p class="crumb">${o.crumb || ''}</p><h1>${esc(o.title)}</h1></div>
+${['list', 'board'].includes(o.active) && o.viewQs != null ? `<nav class="seg" aria-label="View"><a href="/admin/feedback/${esc(o.viewQs)}"${o.active === 'list' ? ' aria-current="page"' : ''}>${icon('list')}<span>List</span></a><a href="/admin/feedback/board/${esc(o.viewQs)}"${o.active === 'board' ? ' aria-current="page"' : ''}>${icon('board')}<span>Board</span></a></nav>` : ''}
+<form class="search" method="get" action="/admin/feedback/" role="search">${icon('search')}<input name="q" placeholder="Search reports" aria-label="Search reports" value="${esc(o.q || '')}"><button type="button" class="kbd" data-cmd aria-label="Open the command menu" title="Command menu">Ctrl K</button></form>${o.actions || ''}</header>
+${o.flash ? `<div class="flash ${o.flash.kind || ''}" role="status">${esc(o.flash.text)}</div>` : ''}
+<div class="content">${o.body}</div></div></div>
+<datalist id="people">${['me', ...(o.people || [])].map(p => `<option value="${esc(p)}">`).join('')}</datalist>
+<dialog class="cmd" aria-label="Command menu"><div class="cmd-in">${icon('search')}<input type="text" role="combobox" aria-expanded="true" aria-controls="cmd-list" aria-autocomplete="list" placeholder="Jump to a page, a report number, or search" autocomplete="off" spellcheck="false"></div>
+<ul id="cmd-list" role="listbox" aria-label="Commands"></ul><p class="cmd-foot"><span><kbd>↑</kbd><kbd>↓</kbd> Move</span><span><kbd>↵</kbd> Open</span><span><kbd>Esc</kbd> Close</span><button type="button" class="link" data-keys>All shortcuts <kbd>?</kbd></button></p></dialog>
+<dialog class="keys" aria-label="Keyboard shortcuts"><h2>Keyboard shortcuts</h2><dl>
+<dt><kbd data-mod>Ctrl</kbd><kbd>K</kbd> or <kbd>/</kbd></dt><dd>Command menu: pages, a report number, search</dd>
+<dt><kbd>j</kbd> <kbd>k</kbd></dt><dd>Next and previous report on the list or the board</dd>
+<dt><kbd>↵</kbd> or <kbd>o</kbd></dt><dd>Open the report</dd>
+<dt><kbd>e</kbd></dt><dd>Edit: jump to triage</dd>
+<dt><kbd>1</kbd> to <kbd>5</kbd></dt><dd>Set the state: New, Known issue, On the roadmap, Fixed, Closed</dd>
+<dt><kbd>x</kbd></dt><dd>Select the report for a bulk edit</dd>
+<dt>Shift-click</dt><dd>Select a range of reports</dd>
+<dt><kbd>Alt</kbd><kbd>←</kbd> <kbd>→</kbd></dt><dd>Move a focused board card to the next column</dd>
+<dt><kbd>?</kbd></dt><dd>This list</dd></dl><form method="dialog"><button class="btn ghost sm">Close</button></form></dialog></body></html>`;
+}
+
+// ---- Overview ----
+
+export function overviewPage(d) {
+  const max = Math.max(1, ...d.trend.map(t => t.n));
+  const kpi = (label, value, help, sub = '') => `<div class="kpi"><p class="kpi-l">${esc(label)}${info(help)}</p><p class="kpi-v">${value}</p>${sub ? `<p class="kpi-s">${sub}</p>` : ''}</div>`;
+  return `<section class="kpis">
+${kpi('New this week', d.newWeek, 'Reports received in the last 7 days.', d.newPrev != null ? `${d.newPrev} the week before` : '')}
+${kpi('Open', d.open, 'New, Known issue and On the roadmap, not counting merged duplicates.')}
+${kpi('Median days to fix', d.medianDays == null ? '–' : d.medianDays, 'From report to Fixed, for reports fixed in the last 90 days.')}
+${kpi('Reporters told', d.told, 'People who heard their report shipped in the last 30 days, by email or the in-app banner.')}
+</section>
+<section class="grid2">
+<div class="card"><div class="card-h"><h2>Reports, last 30 days</h2></div><div class="chart" role="img" aria-label="Reports per day for the last 30 days">${d.trend.map(t =>
+  `<span class="bar-c" title="${esc(t.day)}: ${t.n}"><span class="bar-f" data-h="${Math.round((t.n / max) * 100)}"></span></span>`).join('')}</div><div class="chart-x"><span>${esc(d.trend[0]?.day.slice(5) || '')}</span><span>Today</span></div></div>
+<div class="card"><div class="card-h"><h2>By state</h2></div><ul class="states">${Object.entries(STATES).map(([s, t]) =>
+  `<li><a href="/admin/feedback/?status=${s}">${pill(s)}<span class="n">${d.counts[s] || 0}</span></a></li>`).join('')}</ul></div>
+</section>
+<section class="card"><div class="card-h"><h2>Latest reports</h2><a href="/admin/feedback/">View all</a></div>${reportTable(d.latest, { compact: true })}</section>`;
+}
+
+// ---- Reports list ----
+
+function reportTable(rows, o = {}) {
+  if (!rows.length) return '<div class="empty"><p>No reports match.</p></div>';
+  return `<div class="table-wrap"><table class="table"><thead><tr>${o.bulk ? '<th class="chk"><input type="checkbox" data-check-all aria-label="Select all"></th>' : ''}<th>#</th><th>Report</th><th>From</th><th>State</th><th>Received</th></tr></thead><tbody>${rows.map(r =>
+    `<tr>${o.bulk ? `<td class="chk"><input type="checkbox" name="ids" value="${Number(r.id)}" form="bulk" aria-label="Select #${Number(r.id)}"></td>` : ''}<td class="id"><a href="/admin/feedback/${Number(r.id)}/">#${Number(r.id)}</a></td>
+<td class="rep"><a href="/admin/feedback/${Number(r.id)}/">${esc(r.title || String(r.comment).slice(0, 110))}</a><span class="meta"><span class="kind kind-${esc(r.kind)}">${esc(KIND_SHORT[r.kind] || r.kind)}</span><span class="path">${esc(r.page)}</span>${r.shot_key ? '<span class="has">Screenshot</span>' : ''}${r.dupes ? `<span class="has">+${Number(r.dupes)} merged</span>` : ''}</span>${o.compact ? '' : `<span class="meta">${prio(r.priority)}${tags(r.tags)}</span>`}</td>
+<td class="from"><span class="avatar sm">${initial(r.email)}</span><span>${esc(r.email)}</span></td><td>${pill(r.status)}</td><td class="when">${ago(r.created_at)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function filters(action, f, status) {
+  const sel = (name, label, list, cur) => `<select name="${name}" aria-label="${label}"><option value="">${label}</option>${list.map(([v, t]) => `<option value="${esc(v)}"${cur === v ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+  return `<form class="filters" method="get" action="${action}">${status ? `<input type="hidden" name="status" value="${esc(status)}">` : ''}
+${sel('kind', 'Any type', Object.entries(KINDS), f.kind)}${sel('priority', 'Any priority', Object.entries(PRIORITIES), f.priority)}
+<input name="tag" value="${esc(f.tag)}" placeholder="Tag" aria-label="Tag"><input name="assignee" list="people" value="${esc(f.assignee)}" placeholder="Assignee" aria-label="Assignee (email, me or none)">${f.q ? `<input type="hidden" name="q" value="${esc(f.q)}">` : ''}
+<button class="btn ghost">Apply</button>${info('Assignee takes an email, "me", or "none" for unassigned. Search matches the comment, the Known issues line, the page and the email.')}</form>`;
+}
+
+export function listPage(d) {
+  const tab = (s, label, n) => `<a href="?${qs({ ...d.filters, status: s })}"${d.status === s ? ' aria-current="page"' : ''}>${esc(label)}${n != null ? `<span>${n}</span>` : ''}</a>`;
+  const all = Object.values(d.counts).reduce((a, b) => a + b, 0);
+  return `<div class="tabs">${tab('', 'All', all)}${Object.entries(STATES).map(([s, t]) => tab(s, t, d.counts[s] || 0)).join('')}</div>
+<div class="toolbar">${filters('/admin/feedback/', d.filters, d.status)}${d.csv ? '<a class="btn ghost" href="/admin/feedback/feedback.csv">Export CSV</a>' : ''}</div>
+<form id="bulk" method="post" action="/admin/feedback/bulk" class="bulk" data-bulk hidden><input type="hidden" name="back" value="${esc(d.back)}"><strong data-bulk-count>0 selected</strong>
+<select name="status" aria-label="Set state"><option value="">State…</option>${Object.entries(STATES).map(([s, t]) => `<option value="${s}">${t}</option>`).join('')}</select>
+<select name="priority" aria-label="Set priority"><option value="">Priority…</option>${Object.entries(PRIORITIES).map(([p, t]) => `<option value="${p}">${t}</option>`).join('')}<option value="none">No priority</option></select>
+<input name="assignee" list="people" placeholder="Assign to" aria-label="Assign to (email, me or none)"><input name="tag" placeholder="Add tag" aria-label="Add tag"><button class="btn">Apply</button>${info('Changes every selected report. Shift-click to select a range. Reports moved to Fixed need a What changed note first, so those without one are skipped.')}</form>
+<section class="card flush">${reportTable(d.rows, { bulk: true })}</section>`;
+}
+
+// ---- Board ----
+
+export function boardPage(d, back) {
+  return `<div class="toolbar">${filters('/admin/feedback/board/', d.filters)}<span class="hint-i">Move cards ${info('Drag a card to another column. With the keyboard: j and k pick a card, 1 to 5 set its state, or focus it and press Alt with an arrow.')}</span></div><div class="board">${d.columns.map(c => `<section class="col col-${STATE_CLS[c.status]}" data-status="${esc(c.status)}" aria-label="${esc(c.label)}"><h2><span class="dot"></span>${esc(c.label)}<span class="n">${c.cards.length}</span></h2>${c.cards.map(r =>
+    `<article class="tile" draggable="true" data-id="${Number(r.id)}"><div class="tile-h"><a href="/admin/feedback/${Number(r.id)}/">#${Number(r.id)}</a>${prio(r.priority)}<span class="kind kind-${esc(r.kind)}">${esc(KIND_SHORT[r.kind] || r.kind)}</span></div>
+<a class="tile-t" href="/admin/feedback/${Number(r.id)}/">${esc(r.title || String(r.comment).slice(0, 120))}</a>${r.tags.length ? `<div class="tile-tags">${tags(r.tags)}</div>` : ''}
+<div class="tile-f"><span class="avatar sm" title="${esc(r.assignee || 'Unassigned')}">${r.assignee ? initial(r.assignee) : '–'}</span>${r.dupes ? `<span class="has">+${Number(r.dupes)}</span>` : ''}<span class="when">${ago(r.created_at)}</span>
+<form method="post" action="/admin/feedback/${Number(r.id)}/move" class="move"><input type="hidden" name="back" value="${esc(back)}"><select name="status" aria-label="Move #${Number(r.id)}" data-autosubmit>${Object.entries(STATES).map(([s, t]) => `<option value="${s}"${s === r.status ? ' selected' : ''}>${t}</option>`).join('')}</select><noscript><button class="btn sm">Move</button></noscript></form></div></article>`).join('') || '<p class="col-empty">Nothing here</p>'}</section>`).join('')}</div>`;
+}
+
+// ---- Detail ----
+
+export function detailPage(d, o) {
+  const r = d.report, el = d.element, q = o.query;
+  const pin = el?.box && el.shot_w ? `<svg class="pin" viewBox="0 0 ${Number(el.shot_w)} ${Number(el.shot_h)}" preserveAspectRatio="none" aria-hidden="true"><rect x="${Number(el.box.x)}" y="${Number(el.box.y)}" width="${Number(el.box.w)}" height="${Number(el.box.h)}"/></svg>` : '';
+  const opt = (cur, list) => list.map(([v, t]) => `<option value="${esc(v)}"${String(cur ?? '') === v ? ' selected' : ''}>${esc(t)}</option>`).join('');
+  const err = { note: 'Write what changed before marking it Fixed.', image: 'The after screenshot must be a PNG, JPEG or WebP under 5 MB.', merge: 'Pick another report to merge into.', road: 'Give the roadmap item a title.' }[q.get('e')];
+  const trail = d.trail.map(t => `<li>${esc(typeof t === 'string' ? t : `${t.type || ''} ${t.text || t.path || ''}`)}</li>`).join('');
+  return `${err ? `<div class="flash warn" role="alert">${esc(err)}</div>` : ''}<div class="detail">
+<div class="stack">
+<section class="card"><div class="card-h"><div class="who"><span class="avatar">${initial(r.email)}</span><div><strong>${esc(r.email)}</strong><p class="muted">${esc(KINDS[r.kind])} · ${ago(r.created_at)} · <span class="path">${esc(r.page)}</span></p></div></div>${pill(r.status)}</div>
+<blockquote class="quote">${esc(r.comment)}</blockquote>
+${r.shot_key ? `<figure class="shot"><img src="/admin/feedback/${Number(r.id)}/shot" alt="Screenshot from the reporter">${pin}</figure>` : ''}
+<dl class="facts"><div><dt>Screen</dt><dd>${esc(r.viewport || '–')}</dd></div><div><dt>Browser</dt><dd>${esc(r.agent || '–')}</dd></div>${el ? `<div><dt>Element ${info('The element they pointed at. Its outline is drawn on the screenshot.')}</dt><dd><code>${esc(el.selector)}</code>${el.text ? ` <span class="muted">${esc(el.text)}</span>` : ''}</dd></div>` : ''}
+${r.notice_result ? `<div><dt>Reporter told</dt><dd>${esc(r.notice_result)}${r.seen_at ? ', opened' : ''}</dd></div>` : ''}</dl></section>
+${d.errors.length || trail ? `<section class="card"><div class="card-h"><h2>Context</h2></div>${d.errors.length ? `<h3>Errors on the page</h3><ul class="mono">${d.errors.map(e => `<li>${esc(e)}</li>`).join('')}</ul>` : ''}${trail ? `<h3>Before sending ${info('Their last clicks and page changes, oldest first.')}</h3><ol class="trail">${trail}</ol>` : ''}</section>` : ''}
+<section class="card"><div class="card-h"><h2>Hand off ${info('The report as Markdown for a coding agent or an issue. Reporter text is marked as data, not instructions.')}</h2><div class="row"><button type="button" class="btn ghost sm" data-copy="#handoff">${icon('copy')}Copy as prompt</button>${d.issueUrl ? `<a class="btn ghost sm" href="${esc(d.issueUrl)}" rel="noopener" target="_blank">Open as issue</a>` : ''}</div></div>
+<textarea id="handoff" readonly rows="7" class="mono">${esc(d.handoff)}</textarea></section>
+</div>
+<div class="stack">
+<form method="post" enctype="multipart/form-data" class="card" id="triage"><div class="card-h"><h2>Triage ${info('Press e to jump here, and 1 to 5 to pick the state.')}</h2></div>
+<div class="two">${field('State', '', `<select name="status">${opt(r.status, Object.entries(STATES))}</select>`)}${field('Priority', '', `<select name="priority"><option value="">None</option>${opt(r.priority, Object.entries(PRIORITIES))}</select>`)}</div>
+${field('Assignee', 'An admin email. Filter the board by "me" to see your own.', `<input name="assignee" list="people" value="${esc(r.assignee)}" placeholder="name@company.com" autocomplete="off">`)}
+${field('Tags', 'Comma separated, up to 8. Lowercase.', `<input name="tags" value="${esc(d.tags.join(', '))}" placeholder="billing, mobile">`)}
+${field('Known issues line', 'A short public line shown on the Known issues page while this is open. Up to 140 characters.', `<input name="title" value="${esc(r.title)}" maxlength="140">`)}
+${field('Staff note', 'Private to admins. Reporters never see it.', `<textarea name="staff_note" rows="2" maxlength="2000">${esc(r.staff_note)}</textarea>`)}
+${d.noticesOn ? `<div class="sep"><h3>Tell the reporter ${info('Fill in What changed and set the state to Fixed, then save. They get one email and a banner in the app.')}</h3></div>
+${field('What changed', 'The reporter reads this in the email and on their report.', `<textarea name="change_note" rows="3" maxlength="2000">${esc(r.change_note)}</textarea>`)}
+<div class="two">${field('Fix or feature', 'Changes the email wording: "fixed" or "now live".', `<select name="change_kind"><option value="">Choose</option>${opt(r.change_kind, [['fix', 'Fix'], ['feature', 'New feature']])}</select>`)}${field('Where to see it', 'A path on your site, for the "Open" button. Defaults to the page they reported from.', `<input name="change_link" value="${esc(r.change_link)}" placeholder="/projects/214">`)}</div>
+${field('How to use it', 'Optional steps, one per line, up to 6.', `<textarea name="change_steps" rows="2">${esc(d.steps.join('\n'))}</textarea>`)}
+${field('After screenshot', 'Optional. Shown next to theirs on their report page.', '<input type="file" name="after" accept="image/png,image/jpeg,image/webp">')}` : ''}
+<div class="actions"><button class="btn">Save changes</button>${r.updated_by ? `<span class="muted">Last changed by ${esc(r.updated_by)} ${ago(r.updated_at)}</span>` : ''}</div></form>
+<form method="post" class="card">${d.primary ? `<div class="card-h"><h2>Merged</h2></div><p>This report is merged into <a href="/admin/feedback/${Number(d.primary.id)}/">#${Number(d.primary.id)}</a>.</p><input type="hidden" name="action" value="unmerge"><button class="btn ghost">Unmerge</button>`
+  : `<div class="card-h"><h2>Merge duplicate ${info('Merge this report into the one that stays. When that one is fixed, everyone merged into it hears back too.')}</h2></div>${d.duplicates.length ? `<p class="muted">Merged here: ${d.duplicates.map(x => `<a href="/admin/feedback/${Number(x.id)}/">#${Number(x.id)}</a>`).join(', ')}</p>` : ''}<div class="row"><input type="hidden" name="action" value="merge"><input name="into" inputmode="numeric" pattern="[0-9]+" placeholder="Report #" aria-label="Merge into report number"><button class="btn ghost">Merge</button></div>`}</form>
+${o.roadmapWrites ? `<form method="post" class="card"><div class="card-h"><h2>Add to roadmap ${info('Links this report to a roadmap item. Shipping the item tells everyone linked to it.')}</h2></div><input type="hidden" name="action" value="roadmap">
+${field('Item', '', `<select name="road_item"><option value="">New item</option>${d.roadmapItems.map(i => `<option value="${Number(i.id)}">${esc(i.title)}</option>`).join('')}</select>`)}${field('New item title', '', '<input name="road_title" maxlength="140">')}<button class="btn ghost">Add</button></form>` : ''}
+</div></div>`;
+}
+
+// ---- Roadmap ----
+
+export function roadmapAdminPage(items, o) {
+  return `${o.roadmapWrites ? '' : '<div class="flash">The roadmap is shared by every demo visitor, so changing it is turned off here.</div>'}
+<div class="board roadmap">${Object.entries(BUCKETS).map(([b, label]) => `<section class="col"><h2>${esc(label)}<span class="n">${items.filter(i => i.bucket === b).length}</span></h2>${items.filter(i => i.bucket === b).map(i =>
+  `<article class="tile"><p class="tile-t">${esc(i.title)}</p>${i.description ? `<p class="muted">${esc(i.description)}</p>` : ''}${i.audience === 'admins' ? '<span class="tag">Admins only</span>' : ''}
+${o.roadmapWrites && b !== 'shipped' ? `<form method="post" class="row"><input type="hidden" name="action" value="ship"><input type="hidden" name="item" value="${Number(i.id)}"><input name="note" placeholder="What shipped" aria-label="What shipped"><button class="btn sm">Ship</button></form>` : ''}</article>`).join('') || '<p class="col-empty">Nothing here</p>'}</section>`).join('')}</div>
+${o.roadmapWrites ? `<form method="post" class="card narrow"><div class="card-h"><h2>New item</h2></div><input type="hidden" name="action" value="add">${field('Title', '', '<input name="title" required maxlength="140">')}${field('Description', 'Shown on the public roadmap.', '<textarea name="description" rows="2" maxlength="600"></textarea>')}
+${field('Bucket', '', `<select name="bucket">${Object.entries(BUCKETS).filter(([b]) => b !== 'shipped').map(([b, t]) => `<option value="${b}">${t}</option>`).join('')}</select>`)}<button class="btn">Add item</button></form>` : ''}`;
+}
+
+// ---- Settings ----
+
+export function settingsPage(s, o) {
+  const f = k => FIELDS[k];
+  const typed = k => (s.saved ? s.saved[k] ?? '' : s[k]);
+  const input = (k, attrs = '') => field(f(k).label, f(k).help, `<input name="${k}" value="${esc(typed(k))}" placeholder="${esc(s[k])}" maxlength="${f(k).max || 200}"${attrs}>`);
+  return `<div class="settings"><form method="post" enctype="multipart/form-data" class="card"><input type="hidden" name="action" value="save">
+<div class="card-h"><h2>Brand</h2></div>
+${input('brand_name')}
+${field(f('brand_color').label, f('brand_color').help, `<span class="color"><input type="color" name="brand_color" value="${esc(s.brand_color)}" data-color-sync><code data-color-code>${esc(s.brand_color)}</code></span>`)}
+${field('Logo', 'PNG, JPEG or WebP, up to 512 KB. Shown in the sidebar and at the top of emails. A wide logo about 32 pixels tall works best.', `<span class="logo-row">${s.logo_key ? `<img src="/brand/logo?v=${esc(s.logo_v)}" alt="Current logo" class="logo-prev">` : ''}<input type="file" name="logo" accept="image/png,image/jpeg,image/webp"></span>`)}
+${s.logo_key ? '<label class="check"><input type="checkbox" name="logo_remove" value="1"> Remove the logo</label>' : ''}
+<div class="card-h sep"><h2>Email</h2></div>
+${input('email_from')}${input('email_sign')}${input('support_email', ' type="email"')}
+${field(f('email_footer').label, f('email_footer').help, `<textarea name="email_footer" rows="2" maxlength="300">${esc(typed('email_footer'))}</textarea>`)}
+<div class="card-h sep"><h2>Notifications</h2></div>
+${o.demo ? '<p class="muted">The webhook is turned off in the demo.</p>' : field(f('webhook_url').label, f('webhook_url').help, `<input name="webhook_url" type="url" value="${esc(typed('webhook_url'))}" placeholder="https://hooks.slack.com/services/…" maxlength="500">`)}
+<div class="actions"><button class="btn">Save settings</button></div></form>
+<div class="stack"><section class="card"><div class="card-h"><h2>Email preview ${info('The "fixed" email a reporter gets, with your current saved settings.')}</h2>
+<form method="post"><input type="hidden" name="action" value="test"><button class="btn ghost sm">Send me a test</button></form></div>
+<iframe class="preview" src="/admin/settings/preview" title="Email preview" sandbox></iframe></section></div></div>`;
+}
