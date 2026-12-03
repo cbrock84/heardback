@@ -841,7 +841,18 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 - **Identity.** A signed, HttpOnly cookie holds the email entered on `/signin`. The admin password
   (`ADMIN_PASSWORD`, compared in constant time) or `ADMIN_EMAILS` makes an admin. With
   `TRUSTED_EMAIL_HEADER`, an upstream sign-in proxy names the person instead.
-- **Writes.** Every POST needs a same-origin `Origin` (the review API excepted) and passes a rate
+- **First run.** Without `APP_SECRET`, a 32-byte secret is generated and kept in `hb_settings`
+  (scope `system`). Without `ADMIN_PASSWORD`, `ADMIN_EMAILS` or `TRUSTED_EMAIL_HEADER`, the first
+  person to open `/setup` chooses the admin password (PBKDF2-SHA256, stored once; later claims fail).
+- **Embed** (`app/embed.js`, off in the demo). `/embed.js` mounts the widget in a shadow root on any
+  site and loads `feedback.js` as a module from the app. Reports go to `/embed/send` and
+  `/embed/error` with CORS for origins listed under Settings > Install or in `EMBED_ORIGINS`, and no
+  cookies. The reporter is the email in `x-hb-user` when `x-hb-sig` is its HMAC-SHA256 with the
+  identity key (derived from the secret, shown under Settings > Install); otherwise the form's email
+  field. Signed reporters also get `/embed/status` and `/embed/seen` for the "your feedback is in"
+  notice. Pages are stored with the site's origin. `injector/` adds the snippet at the Cloudflare edge.
+  See `docs/INSTALL.md`.
+- **Writes.** Every POST needs a same-origin `Origin` (the review API and the embed's allowlist excepted) and passes a rate
   limit kept in `hb_rate`: sends 30 per 10 minutes per address (10 in the demo), other writes 600 (120).
 - **Pages.** Every page sends `script-src 'self'; style-src 'self'` with no inline code, and escapes
   every value.

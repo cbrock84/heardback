@@ -18,7 +18,7 @@ npm test        # run the tests
 npm run demo    # the standalone app in demo mode at http://localhost:3000
 ```
 
-Set `APP_SECRET` to a long random string (for example `openssl rand -hex 32`) when you run the app locally.
+`npm start` needs no settings: open http://localhost:3000 and choose the admin password. Delete `data/` to start over.
 
 ## Pull requests
 
