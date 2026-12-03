@@ -841,7 +841,18 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 - **Identity.** A signed, HttpOnly cookie holds the email entered on `/signin`. The admin password
   (`ADMIN_PASSWORD`, compared in constant time) or `ADMIN_EMAILS` makes an admin. With
   `TRUSTED_EMAIL_HEADER`, an upstream sign-in proxy names the person instead.
-- **Writes.** Every POST needs a same-origin `Origin` (the review API excepted) and passes a rate
+- **First run.** Without `APP_SECRET`, a 32-byte secret is generated and kept in `hb_settings`
+  (scope `system`). Without `ADMIN_PASSWORD`, `ADMIN_EMAILS` or `TRUSTED_EMAIL_HEADER`, the first
+  person to open `/setup` chooses the admin password (PBKDF2-SHA256, stored once; later claims fail).
+- **Embed** (`app/embed.js`, off in the demo). `/embed.js` mounts the widget in a shadow root on any
+  site and loads `feedback.js` as a module from the app. Reports go to `/embed/send` and
+  `/embed/error` with CORS for origins listed under Settings > Install or in `EMBED_ORIGINS`, and no
+  cookies. The reporter is the email in `x-hb-user` when `x-hb-sig` is its HMAC-SHA256 with the
+  identity key (derived from the secret, shown under Settings > Install); otherwise the form's email
+  field. Signed reporters also get `/embed/status` and `/embed/seen` for the "your feedback is in"
+  notice. Pages are stored with the site's origin. `injector/` adds the snippet at the Cloudflare edge.
+  See `docs/INSTALL.md`.
+- **Writes.** Every POST needs a same-origin `Origin` (the review API and the embed's allowlist excepted) and passes a rate
   limit kept in `hb_rate`: sends 30 per 10 minutes per address (10 in the demo), other writes 600 (120).
 - **Pages.** Every page sends `script-src 'self'; style-src 'self'` with no inline code, and escapes
   every value.
@@ -1023,6 +1034,8 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 //
 // Load as <script type="module" src="/assets/feedback.js"></script> right before </body>, after the
 // widget markup (widget.html). Pages without the widget get only the error listeners.
+// On another site, /embed.js loads this file into a shadow root and sets window.__heardback; reports
+// then go to the Heardback app across origins, with no cookies.
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -1038,12 +1051,17 @@ const SKIP_CLASSES = ['fb-widget'];
 const SENSITIVE = 'input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"], input[name*=card i], input[name*=cvc i], input[name*=cvv i], [data-fb-ignore]';
 // Extra headers for every POST, e.g. a CSRF token read from a meta tag.
 const extraHeaders = () => {
+  if (embed) return embed.headers();
   const t = document.querySelector('meta[name="csrf-token"]')?.content;
   return t ? { 'x-csrf-token': t } : {};
 };
 // ----
 
-const root = document.querySelector('[data-fb]');
+const embed = window.__heardback || null;
+const root = embed ? embed.root : document.querySelector('[data-fb]');
+const credentials = embed ? 'omit' : 'same-origin';
+// The widget's own nodes: inside the root, or (embedded) the shadow host, which carries .fb-widget.
+const ours = t => root.contains(t) || !!t.closest?.('.fb-widget');
 const errors = [];
 
 // ---- Stable selectors and the trail ----
@@ -1099,7 +1117,7 @@ if (root) {
   addEventListener('hashchange', moved);
   document.addEventListener('click', e => {
     const t = e.target instanceof Element ? e.target : null;
-    if (!t || root.contains(t)) return;
+    if (!t || ours(t)) return;
     const el = t.closest('a, button, summary, label, select, input, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=option]') || t;
     const text = textOf(el);
     crumb(`click ${stableSelector(el)}${text ? ` "${text.slice(0, 40)}"` : ''}`);
@@ -1116,7 +1134,7 @@ function noteError(message, source, line) {
   if (errors.length < 20) errors.push(text + where);
   if (!root || ++reported > 3) return;
   fetch(root.dataset.fbError, {
-    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', ...extraHeaders() },
+    method: 'POST', credentials, headers: { 'content-type': 'application/json', ...extraHeaders() },
     body: JSON.stringify({ message: text, source, line, page: location.pathname + location.search }),
   }).catch(() => {});
 }
@@ -1127,14 +1145,14 @@ addEventListener('unhandledrejection', e => noteError(e.reason?.message || e.rea
 // no query, no body. Hook the host's own HTTP client too if it does not use fetch.
 if (root && window.fetch) {
   const plain = window.fetch.bind(window);
-  const own = String(root.dataset.fbBase || '/feedback/');
+  const own = new URL(String(root.dataset.fbBase || '/feedback/'), location.href).href;
   window.fetch = async (input, init) => {
     const res = await plain(input, init);
     if (res.status >= 400) {
       const method = String(init?.method || input?.method || 'GET').toUpperCase();
-      let path = String(input?.url || input);
-      try { path = new URL(path, location.href).pathname; } catch { /* keep as given */ }
-      if (!path.startsWith(own) && errors.length < 20) errors.push(`HTTP ${res.status} ${method} ${path}`);
+      let path = String(input?.url || input), full = path;
+      try { full = new URL(path, location.href).href; path = new URL(full).pathname; } catch { /* keep as given */ }
+      if (!full.startsWith(own) && errors.length < 20) errors.push(`HTTP ${res.status} ${method} ${path}`);
     }
     return res;
   };
@@ -1257,7 +1275,7 @@ if (root) {
   async function capture() {
     shot = null; base = null; strokes.length = 0; mark.hidden = true; keep.checked = true; keep.disabled = true;
     status.textContent = 'Taking a screenshot of the page…';
-    masks = [...document.querySelectorAll(SENSITIVE)].filter(n => !root.contains(n)).map(n => n.getBoundingClientRect())
+    masks = [...document.querySelectorAll(SENSITIVE)].filter(n => !ours(n)).map(n => n.getBoundingClientRect())
       .filter(r => r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
     if (element?.node) element.rect = element.node.getBoundingClientRect();
     try {
@@ -1304,7 +1322,7 @@ if (root) {
     hint.textContent = 'Click the part of the page you mean. Press Esc to cancel.';
     document.body.append(outline, hint);
     let over = null;
-    const under = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && !t.closest('.fb-widget') ? t : null; };
+    const under = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && !ours(t) ? t : null; };
     const move = e => {
       over = under(e);
       outline.hidden = !over;
@@ -1331,7 +1349,7 @@ if (root) {
   }
   pickBtn?.addEventListener('click', pick);
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
-  for (const b of document.querySelectorAll('[data-fb-open]')) b.addEventListener('click', e => { e.preventDefault(); open(); });
+  for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
   // on every deploy: a report written across a deploy then fails and is lost.
@@ -1340,6 +1358,8 @@ if (root) {
     if (!comment.value.trim()) { comment.reportValidity(); return; }
     const data = new FormData(form);
     data.set('page', location.pathname + location.search);
+    const mail = form.querySelector('input[name=email]');
+    if (mail && !mail.closest('[hidden]') && !mail.value.trim()) { mail.required = true; mail.reportValidity(); return; }
     data.set('viewport', `${innerWidth}x${innerHeight}`);
     data.set('agent', ua.slice(0, 300));
     data.set('errors', JSON.stringify(errors.slice(0, 10)));
@@ -1355,11 +1375,13 @@ if (root) {
     if (!own && shot && keep.checked) data.set('shot', strokes.length || masks.length || element?.rect ? await marked() : shot, 'screenshot.jpg');
     submit.disabled = true; result.textContent = 'Sending…'; result.className = 'fb-result';
     try {
-      const res = await fetch(root.dataset.fbSend, { method: 'POST', credentials: 'same-origin', headers: extraHeaders(), body: data });
+      const res = await fetch(root.dataset.fbSend, { method: 'POST', credentials, headers: extraHeaders(), body: data });
       const out = await res.json().catch(() => ({}));
       if (!res.ok || !out.ok) throw new Error(out.error || 'That didn’t send. Try again in a minute.');
       result.textContent = out.message; result.className = 'fb-result ok';
+      const mailed = mail?.value || '';
       form.reset(); element = null; showPicked(); trail.length = 0;
+      if (mail) mail.value = mailed; // the next report goes to the same address
       setTimeout(() => dialog.close(), 1800);
     } catch (e) {
       result.textContent = e instanceof TypeError ? 'That didn’t send. Check your connection and try again.' : e.message;
@@ -1492,9 +1514,12 @@ export function cleanSteps(raw) {
   return list.map(x => String(x).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS)).filter(Boolean).slice(0, LIMITS.STEPS);
 }
 
+/** A stored page as a link: reports from an embedded widget keep their site's origin; others are paths on `origin`. */
+export const pageUrl = (origin, page) => (/^https?:\/\//i.test(String(page || '')) ? String(page) : `${origin}${page || '/'}`);
+
 /** A readable page name from its path: "/access-reviews/12" reads "Access reviews". */
 export function pageLabelFromPath(path, fallback = 'Home') {
-  const seg = String(path || '').split(/[?#]/)[0].split('/').filter(Boolean)[0];
+  const seg = String(path || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').filter(Boolean)[0];
   if (!seg || seg.startsWith(':')) return fallback;
   const words = decodeSafe(seg).replace(/[-_]+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -1593,7 +1618,7 @@ export function handoffText(r, { origin = '', repo = '', shotPath = id => `/admi
   const lines = [
     `Feedback #${r.id} (${isKind(r.kind) ? KIND_SHORT[r.kind].toLowerCase() : oneLine(r.kind)}) from the ${r.side === 'staff' ? 'staff' : 'user'} pages, ${when} UTC.`,
     '',
-    `Page: ${origin}${oneLine(r.page)}`,
+    `Page: ${oneLine(pageUrl(origin, r.page))}`,
     `Screen: ${oneLine(r.viewport) || 'unknown'}`,
     `Browser: ${oneLine(r.agent) || 'unknown'}`,
     '',
@@ -1671,7 +1696,7 @@ export function timingSafeEqual(a, b) {
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -1764,14 +1789,15 @@ export async function countView(ctx, v, path) {
 
 // ---- POST <base>/send ----
 
-export async function takeReport(ctx, request, v) {
-  if (!sameOrigin(request)) return { status: 403, json: { ok: false, error: 'That didn’t come through. Try again.' } };
+/** opts.crossOrigin: the caller already checked the request's origin (the embed's allowlist). opts.site: that origin, kept with the page. */
+export async function takeReport(ctx, request, v, opts = {}) {
+  if (!opts.crossOrigin && !sameOrigin(request)) return { status: 403, json: { ok: false, error: 'That didn’t come through. Try again.' } };
   let f;
   try { f = await request.formData(); } catch { return { status: 400, json: { ok: false, error: 'That didn’t come through. Try again.' } }; }
   const comment = str(f.get('comment'), LIMITS.COMMENT);
   if (!comment) return { status: 422, json: { ok: false, error: 'Write a few words about it first.' } };
   const kind = isKind(f.get('kind')) ? f.get('kind') : 'problem';
-  const page = cleanPage(f.get('page'));
+  const path = cleanPage(f.get('page')), page = opts.site ? `${opts.site}${path}`.slice(0, LIMITS.PAGE) : path;
   // Their own image wins over the screenshot; an unticked screenshot is never sent by the client.
   const own = f.get('image'), shot = f.get('shot');
   const file = isFile(own) ? own : isFile(shot) ? shot : null;
@@ -1786,7 +1812,7 @@ export async function takeReport(ctx, request, v) {
   const el = cleanElement(f.get('element')), trail = cleanTrail(f.get('trail'));
   const agent = str(f.get('agent'), 300) || str(request.headers.get('user-agent'), 300) || null;
   const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, user_id, side, org_id, kind, page, comment, viewport, agent, errors, element, trail)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, page.startsWith('/admin') ? 'staff' : v.side || 'app',
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, path.startsWith('/admin') && !opts.site ? 'staff' : v.side || 'app',
     v.orgId ?? null, kind, page, comment, str(f.get('viewport'), 40) || null, agent, errs.length ? JSON.stringify(errs) : null,
     el ? JSON.stringify(el) : null, trail.length ? JSON.stringify(trail) : null]);
   let note = '';
@@ -1805,8 +1831,8 @@ export async function takeReport(ctx, request, v) {
 // ---- POST <base>/error ----
 
 const errorBudget = new Map(); // email -> { minute, n }: at most 10 per person per minute on top of the client's 3 per page
-export async function takeError(ctx, request, v) {
-  if (!sameOrigin(request)) return { status: 403, json: { ok: false } };
+export async function takeError(ctx, request, v, opts = {}) {
+  if (!opts.crossOrigin && !sameOrigin(request)) return { status: 403, json: { ok: false } };
   let e;
   try { e = await request.json(); } catch { return { status: 400, json: { ok: false } }; }
   const message = str(e?.message, 300);
@@ -2290,7 +2316,7 @@ export async function fixedEmail(ctx, r) {
   const name = ctx.auth.firstNameFor ? firstName(await ctx.auth.firstNameFor(r).catch(() => '')) : '';
   const hello = name ? `Hello ${name},` : 'Hello,';
   const wrote = String(r.comment).length > 400 ? `${String(r.comment).slice(0, 400)}…` : String(r.comment);
-  const path = r.change_link || r.page, see = `${origin}${path}`, mine = `${origin}${base(ctx, r.side)}/mine/${r.id}/`;
+  const path = r.change_link || r.page, see = pageUrl(origin, path), mine = `${origin}${base(ctx, r.side)}/mine/${r.id}/`;
   const page = pageLabelFromPath(path, app), feature = r.change_kind === 'feature', steps = parseSteps(r.change_steps);
   const guideTitle = r.guide_title || `${page} guide`;
   const when = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: ctx.config.APP_TIMEZONE || 'UTC' });
