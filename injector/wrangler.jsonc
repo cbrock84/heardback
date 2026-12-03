@@ -1,0 +1,11 @@
+// Heardback injector. Deploy, then add a route for your site in the dashboard
+// (Workers & Pages > heardback-injector > Settings > Domains & Routes > Add > Route).
+{
+  "name": "heardback-injector",
+  "main": "worker.js",
+  "compatibility_date": "2025-09-01",
+  "vars": {
+    "HEARDBACK_URL": "https://feedback.example.com",
+    "EXCLUDE": ""
+  }
+}

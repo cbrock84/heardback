@@ -2,6 +2,8 @@
 // Environment variables give the starting values; saved settings win, and an empty field goes back
 // to the starting value (the form shows it as the placeholder).
 
+import { originList } from './embed.js';
+
 export const LOGO_BYTES = 512 * 1024;
 const HEX = /^#[0-9a-f]{6}$/i;
 const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]{1,250}\.[a-z]{2,}$/i;
@@ -13,6 +15,7 @@ export const FIELDS = {
   email_sign:    { label: 'Email sign-off', max: 120, help: 'The last line of every email, for example "The Acme team".' },
   support_email: { label: 'Support email', max: 320, help: 'Offered in the "something still not right?" line of the fixed email. Leave empty to leave it out.' },
   email_footer:  { label: 'Email footer', max: 300, help: 'Small print under every email: your company name, address, or a link to your help center.' },
+  embed_origins: { label: 'Sites that may send feedback', max: 2000, help: 'The addresses of the sites where you added the install snippet, one per line, for example https://app.example.com. Reports from any other site are refused.' },
   webhook_url:   { label: 'New report webhook', max: 500, help: 'Each new report is POSTed here as JSON with a "text" line, so a Slack or Teams incoming webhook works as is. Leave empty to turn it off.' },
 };
 
@@ -20,6 +23,7 @@ const clean = (k, v) => {
   v = String(v ?? '').trim();
   if (k === 'brand_color') return HEX.test(v) ? v.toLowerCase() : '';
   if (k === 'support_email') return EMAIL.test(v) ? v.toLowerCase() : '';
+  if (k === 'embed_origins') return originList(v).join('\n').slice(0, 2000);
   if (k === 'webhook_url') { try { const u = new URL(v); return u.protocol === 'https:' ? u.href.slice(0, 500) : ''; } catch { return ''; } }
   return v.replace(/[\r\n]+/g, ' ').slice(0, FIELDS[k]?.max || 200);
 };
@@ -37,6 +41,7 @@ export async function loadSettings(db, scope, cfg = {}) {
     support_email: s.support_email || cfg.SUPPORT_EMAIL || '',
     email_footer: s.email_footer ?? '',
     webhook_url: s.webhook_url ?? '',
+    embed_origins: s.embed_origins ?? '',
     logo_key: s.logo_key || '',
     logo_v: s.logo_v || '',
     saved: s, // what was typed; empty fields fall back to the values above

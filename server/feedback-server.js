@@ -18,7 +18,7 @@
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -111,14 +111,15 @@ export async function countView(ctx, v, path) {
 
 // ---- POST <base>/send ----
 
-export async function takeReport(ctx, request, v) {
-  if (!sameOrigin(request)) return { status: 403, json: { ok: false, error: 'That didn’t come through. Try again.' } };
+/** opts.crossOrigin: the caller already checked the request's origin (the embed's allowlist). opts.site: that origin, kept with the page. */
+export async function takeReport(ctx, request, v, opts = {}) {
+  if (!opts.crossOrigin && !sameOrigin(request)) return { status: 403, json: { ok: false, error: 'That didn’t come through. Try again.' } };
   let f;
   try { f = await request.formData(); } catch { return { status: 400, json: { ok: false, error: 'That didn’t come through. Try again.' } }; }
   const comment = str(f.get('comment'), LIMITS.COMMENT);
   if (!comment) return { status: 422, json: { ok: false, error: 'Write a few words about it first.' } };
   const kind = isKind(f.get('kind')) ? f.get('kind') : 'problem';
-  const page = cleanPage(f.get('page'));
+  const path = cleanPage(f.get('page')), page = opts.site ? `${opts.site}${path}`.slice(0, LIMITS.PAGE) : path;
   // Their own image wins over the screenshot; an unticked screenshot is never sent by the client.
   const own = f.get('image'), shot = f.get('shot');
   const file = isFile(own) ? own : isFile(shot) ? shot : null;
@@ -133,7 +134,7 @@ export async function takeReport(ctx, request, v) {
   const el = cleanElement(f.get('element')), trail = cleanTrail(f.get('trail'));
   const agent = str(f.get('agent'), 300) || str(request.headers.get('user-agent'), 300) || null;
   const id = await ctx.db.insert(`INSERT INTO feedback (created_at, email, user_id, side, org_id, kind, page, comment, viewport, agent, errors, element, trail)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, page.startsWith('/admin') ? 'staff' : v.side || 'app',
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [iso(), v.email, v.userId ?? null, path.startsWith('/admin') && !opts.site ? 'staff' : v.side || 'app',
     v.orgId ?? null, kind, page, comment, str(f.get('viewport'), 40) || null, agent, errs.length ? JSON.stringify(errs) : null,
     el ? JSON.stringify(el) : null, trail.length ? JSON.stringify(trail) : null]);
   let note = '';
@@ -152,8 +153,8 @@ export async function takeReport(ctx, request, v) {
 // ---- POST <base>/error ----
 
 const errorBudget = new Map(); // email -> { minute, n }: at most 10 per person per minute on top of the client's 3 per page
-export async function takeError(ctx, request, v) {
-  if (!sameOrigin(request)) return { status: 403, json: { ok: false } };
+export async function takeError(ctx, request, v, opts = {}) {
+  if (!opts.crossOrigin && !sameOrigin(request)) return { status: 403, json: { ok: false } };
   let e;
   try { e = await request.json(); } catch { return { status: 400, json: { ok: false } }; }
   const message = str(e?.message, 300);
@@ -637,7 +638,7 @@ export async function fixedEmail(ctx, r) {
   const name = ctx.auth.firstNameFor ? firstName(await ctx.auth.firstNameFor(r).catch(() => '')) : '';
   const hello = name ? `Hello ${name},` : 'Hello,';
   const wrote = String(r.comment).length > 400 ? `${String(r.comment).slice(0, 400)}…` : String(r.comment);
-  const path = r.change_link || r.page, see = `${origin}${path}`, mine = `${origin}${base(ctx, r.side)}/mine/${r.id}/`;
+  const path = r.change_link || r.page, see = pageUrl(origin, path), mine = `${origin}${base(ctx, r.side)}/mine/${r.id}/`;
   const page = pageLabelFromPath(path, app), feature = r.change_kind === 'feature', steps = parseSteps(r.change_steps);
   const guideTitle = r.guide_title || `${page} guide`;
   const when = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: ctx.config.APP_TIMEZONE || 'UTC' });

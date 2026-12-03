@@ -120,3 +120,10 @@ test('handoff includes the picked element and the trail as data', () => {
   assert.match(text, /Element they picked: `button#pay` \(text: Pay\)/);
   assert.match(text, /What they did before sending \(oldest first\):\n- -3s click button#pay "Pay"/);
 });
+
+test('injector: CSP gets the Heardback origin where the widget needs it', async () => {
+  const { allowInCsp } = await import('../injector/worker.js');
+  assert.equal(allowInCsp("default-src 'self'; img-src 'self'; frame-ancestors 'none'", 'https://fb.example.com'),
+    "default-src 'self' https://fb.example.com; img-src 'self' https://fb.example.com data: blob:; frame-ancestors 'none'");
+  assert.equal(allowInCsp('', 'https://fb.example.com'), '');
+});

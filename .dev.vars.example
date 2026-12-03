@@ -1,5 +1,5 @@
-# Secrets for Cloudflare (the Deploy button asks for these). Copy to .dev.vars for `wrangler dev`.
-# A long random string that signs sign-in cookies. Generate one with: openssl rand -hex 32
-APP_SECRET=
-# Password that unlocks the admin screens when you sign in.
-ADMIN_PASSWORD=
+# Optional secrets for Cloudflare. Copy to .dev.vars for `wrangler dev`, or set them with
+# `npx wrangler secret put NAME`. Without them, the first person to open the app chooses the admin
+# password, and the signing secret is generated and kept in D1.
+# APP_SECRET=
+# ADMIN_PASSWORD=

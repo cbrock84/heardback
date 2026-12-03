@@ -1,5 +1,5 @@
 // Cloudflare Workers config for the standalone app. `npx wrangler deploy` creates the D1 database
-// and R2 bucket on first deploy; set APP_SECRET and ADMIN_PASSWORD as secrets (see .dev.vars.example).
+// and R2 bucket on first deploy. Open the app afterwards to choose the admin password.
 {
   "name": "heardback",
   "main": "app/worker.js",

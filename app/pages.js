@@ -46,6 +46,13 @@ ${o.adminLogin ? '<label>Admin password (optional)<input type="password" name="p
 <p class="hint">${esc(o.note || '')}</p>${o.error ? `<p class="error">${esc(o.error)}</p>` : ''}<button class="btn">Continue</button></form>`;
 }
 
+export function setupPage(o) {
+  return `<h1>Set up Heardback</h1><form method="post" action="/setup" class="panel"><p class="hint">You are the first person here, so you choose the admin password. Anyone with it can open the admin.</p>
+<label>Your email<input type="email" name="email" required maxlength="320" autocomplete="email" value="${esc(o.email || '')}"></label>
+<label>Admin password<input type="password" name="password" required minlength="10" autocomplete="new-password"></label>
+${o.error ? `<p class="error">${esc(o.error)}</p>` : ''}<button class="btn">Finish setup</button></form>`;
+}
+
 export function knownPage(d) {
   const li = r => `<li>#${Number(r.id)} ${esc(r.text)} <span class="muted">${esc(r.page)}</span></li>`;
   return `<h1>Known issues</h1>${d.known.length ? `<ul>${d.known.map(li).join('')}</ul>` : '<p class="muted">Nothing known right now.</p>'}

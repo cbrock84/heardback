@@ -6,6 +6,8 @@
 //
 // Load as <script type="module" src="/assets/feedback.js"></script> right before </body>, after the
 // widget markup (widget.html). Pages without the widget get only the error listeners.
+// On another site, /embed.js loads this file into a shadow root and sets window.__heardback; reports
+// then go to the Heardback app across origins, with no cookies.
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -21,12 +23,17 @@ const SKIP_CLASSES = ['fb-widget'];
 const SENSITIVE = 'input[type=password], input[autocomplete^="cc-"], input[autocomplete="one-time-code"], input[name*=card i], input[name*=cvc i], input[name*=cvv i], [data-fb-ignore]';
 // Extra headers for every POST, e.g. a CSRF token read from a meta tag.
 const extraHeaders = () => {
+  if (embed) return embed.headers();
   const t = document.querySelector('meta[name="csrf-token"]')?.content;
   return t ? { 'x-csrf-token': t } : {};
 };
 // ----
 
-const root = document.querySelector('[data-fb]');
+const embed = window.__heardback || null;
+const root = embed ? embed.root : document.querySelector('[data-fb]');
+const credentials = embed ? 'omit' : 'same-origin';
+// The widget's own nodes: inside the root, or (embedded) the shadow host, which carries .fb-widget.
+const ours = t => root.contains(t) || !!t.closest?.('.fb-widget');
 const errors = [];
 
 // ---- Stable selectors and the trail ----
@@ -82,7 +89,7 @@ if (root) {
   addEventListener('hashchange', moved);
   document.addEventListener('click', e => {
     const t = e.target instanceof Element ? e.target : null;
-    if (!t || root.contains(t)) return;
+    if (!t || ours(t)) return;
     const el = t.closest('a, button, summary, label, select, input, textarea, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=option]') || t;
     const text = textOf(el);
     crumb(`click ${stableSelector(el)}${text ? ` "${text.slice(0, 40)}"` : ''}`);
@@ -99,7 +106,7 @@ function noteError(message, source, line) {
   if (errors.length < 20) errors.push(text + where);
   if (!root || ++reported > 3) return;
   fetch(root.dataset.fbError, {
-    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', ...extraHeaders() },
+    method: 'POST', credentials, headers: { 'content-type': 'application/json', ...extraHeaders() },
     body: JSON.stringify({ message: text, source, line, page: location.pathname + location.search }),
   }).catch(() => {});
 }
@@ -110,14 +117,14 @@ addEventListener('unhandledrejection', e => noteError(e.reason?.message || e.rea
 // no query, no body. Hook the host's own HTTP client too if it does not use fetch.
 if (root && window.fetch) {
   const plain = window.fetch.bind(window);
-  const own = String(root.dataset.fbBase || '/feedback/');
+  const own = new URL(String(root.dataset.fbBase || '/feedback/'), location.href).href;
   window.fetch = async (input, init) => {
     const res = await plain(input, init);
     if (res.status >= 400) {
       const method = String(init?.method || input?.method || 'GET').toUpperCase();
-      let path = String(input?.url || input);
-      try { path = new URL(path, location.href).pathname; } catch { /* keep as given */ }
-      if (!path.startsWith(own) && errors.length < 20) errors.push(`HTTP ${res.status} ${method} ${path}`);
+      let path = String(input?.url || input), full = path;
+      try { full = new URL(path, location.href).href; path = new URL(full).pathname; } catch { /* keep as given */ }
+      if (!full.startsWith(own) && errors.length < 20) errors.push(`HTTP ${res.status} ${method} ${path}`);
     }
     return res;
   };
@@ -240,7 +247,7 @@ if (root) {
   async function capture() {
     shot = null; base = null; strokes.length = 0; mark.hidden = true; keep.checked = true; keep.disabled = true;
     status.textContent = 'Taking a screenshot of the page…';
-    masks = [...document.querySelectorAll(SENSITIVE)].filter(n => !root.contains(n)).map(n => n.getBoundingClientRect())
+    masks = [...document.querySelectorAll(SENSITIVE)].filter(n => !ours(n)).map(n => n.getBoundingClientRect())
       .filter(r => r.width && r.height && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth);
     if (element?.node) element.rect = element.node.getBoundingClientRect();
     try {
@@ -287,7 +294,7 @@ if (root) {
     hint.textContent = 'Click the part of the page you mean. Press Esc to cancel.';
     document.body.append(outline, hint);
     let over = null;
-    const under = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && !t.closest('.fb-widget') ? t : null; };
+    const under = e => { const t = document.elementFromPoint(e.clientX, e.clientY); return t && !ours(t) ? t : null; };
     const move = e => {
       over = under(e);
       outline.hidden = !over;
@@ -314,7 +321,7 @@ if (root) {
   }
   pickBtn?.addEventListener('click', pick);
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
-  for (const b of document.querySelectorAll('[data-fb-open]')) b.addEventListener('click', e => { e.preventDefault(); open(); });
+  for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
   // on every deploy: a report written across a deploy then fails and is lost.
@@ -323,6 +330,8 @@ if (root) {
     if (!comment.value.trim()) { comment.reportValidity(); return; }
     const data = new FormData(form);
     data.set('page', location.pathname + location.search);
+    const mail = form.querySelector('input[name=email]');
+    if (mail && !mail.closest('[hidden]') && !mail.value.trim()) { mail.required = true; mail.reportValidity(); return; }
     data.set('viewport', `${innerWidth}x${innerHeight}`);
     data.set('agent', ua.slice(0, 300));
     data.set('errors', JSON.stringify(errors.slice(0, 10)));
@@ -338,11 +347,13 @@ if (root) {
     if (!own && shot && keep.checked) data.set('shot', strokes.length || masks.length || element?.rect ? await marked() : shot, 'screenshot.jpg');
     submit.disabled = true; result.textContent = 'Sending…'; result.className = 'fb-result';
     try {
-      const res = await fetch(root.dataset.fbSend, { method: 'POST', credentials: 'same-origin', headers: extraHeaders(), body: data });
+      const res = await fetch(root.dataset.fbSend, { method: 'POST', credentials, headers: extraHeaders(), body: data });
       const out = await res.json().catch(() => ({}));
       if (!res.ok || !out.ok) throw new Error(out.error || 'That didn’t send. Try again in a minute.');
       result.textContent = out.message; result.className = 'fb-result ok';
+      const mailed = mail?.value || '';
       form.reset(); element = null; showPicked(); trail.length = 0;
+      if (mail) mail.value = mailed; // the next report goes to the same address
       setTimeout(() => dialog.close(), 1800);
     } catch (e) {
       result.textContent = e instanceof TypeError ? 'That didn’t send. Check your connection and try again.' : e.message;
