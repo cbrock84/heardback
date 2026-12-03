@@ -181,6 +181,22 @@ ${field('Bucket', '', `<select name="bucket">${Object.entries(BUCKETS).filter(([
 
 // ---- Settings ----
 
+/** Settings > Install: the snippet, the allowed sites, and how to sign who is reporting. */
+function installSection(i, sites) {
+  const tag = `<script src="${i.origin}/embed.js" async></script>`;
+  const signed = `<script src="${i.origin}/embed.js" async\n  data-email="{{ user.email }}"\n  data-signature="{{ hmac_sha256(IDENTITY_KEY, user.email) }}"></script>`;
+  return `<div class="card-h sep" id="install"><h2>Install ${info('Add the button to any site: paste the snippet before </body>, or inject it with Cloudflare, Google Tag Manager or your host. See docs/INSTALL.md.')}</h2></div>
+<label class="field"><span class="lbl">Snippet</span><textarea readonly rows="2" id="hb-snippet" class="handoff">${esc(tag)}</textarea></label>
+<p><button type="button" class="btn ghost sm" data-copy="hb-snippet">Copy</button></p>
+${field(FIELDS.embed_origins.label, FIELDS.embed_origins.help, `<textarea name="embed_origins" rows="3" maxlength="2000" placeholder="https://app.example.com">${esc(sites)}</textarea>`)}
+${i.envOrigins.length ? `<p class="muted">Also allowed by EMBED_ORIGINS: ${i.envOrigins.map(esc).join(', ')}</p>` : ''}
+<details><summary>Know who is reporting (optional)</summary>
+<p class="muted">Without this, the form asks for an email. With it, people skip that step and see "your feedback is in" on your site when it ships. Have your server sign the signed-in person's email with this key (HMAC-SHA256, hex) and put both on the tag. Keep the key on the server.</p>
+<label class="field"><span class="lbl">Identity key</span><input readonly value="${esc(i.key)}" id="hb-key" class="handoff"></label>
+<p><button type="button" class="btn ghost sm" data-copy="hb-key">Copy</button></p>
+<textarea readonly rows="3" class="handoff">${esc(signed)}</textarea></details>`;
+}
+
 export function settingsPage(s, o) {
   const f = k => FIELDS[k];
   const typed = k => (s.saved ? s.saved[k] ?? '' : s[k]);
@@ -194,6 +210,7 @@ ${s.logo_key ? '<label class="check"><input type="checkbox" name="logo_remove" v
 <div class="card-h sep"><h2>Email</h2></div>
 ${input('email_from')}${input('email_sign')}${input('support_email', ' type="email"')}
 ${field(f('email_footer').label, f('email_footer').help, `<textarea name="email_footer" rows="2" maxlength="300">${esc(typed('email_footer'))}</textarea>`)}
+${o.install ? installSection(o.install, typed('embed_origins')) : ''}
 <div class="card-h sep"><h2>Notifications</h2></div>
 ${o.demo ? '<p class="muted">The webhook is turned off in the demo.</p>' : field(f('webhook_url').label, f('webhook_url').help, `<input name="webhook_url" type="url" value="${esc(typed('webhook_url'))}" placeholder="https://hooks.slack.com/services/…" maxlength="500">`)}
 <div class="actions"><button class="btn">Save settings</button></div></form>

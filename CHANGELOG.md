@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- One-line install on any site: `<script src="https://<your heardback>/embed.js" async></script>`.
+  The button runs in a shadow root, reports go to the app across origins (CORS, no cookies), and only
+  sites listed under Settings > Install or `EMBED_ORIGINS` may send. Unsigned reporters give an email
+  in the form; signed reporters (HMAC of the email with the identity key) skip it and see a
+  "your feedback is in" notice on the site.
+- `injector/`: a Cloudflare Worker that adds the snippet to every HTML page of a site, with its own
+  Deploy button. Adds the Heardback address to the page's Content-Security-Policy.
+- `docs/INSTALL.md`: snippet, Cloudflare, Zaraz, Google Tag Manager, Netlify, WordPress, Shopify, CSP,
+  and signing examples.
+- First-run setup: `APP_SECRET` and `ADMIN_PASSWORD` are optional. The secret is generated and kept in
+  the database; the first person to open `/setup` chooses the admin password.
+
 ## 2.1.0 (2026-12-08)
 
 ### Added (standalone app)

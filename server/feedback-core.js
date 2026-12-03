@@ -103,9 +103,12 @@ export function cleanSteps(raw) {
   return list.map(x => String(x).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS)).filter(Boolean).slice(0, LIMITS.STEPS);
 }
 
+/** A stored page as a link: reports from an embedded widget keep their site's origin; others are paths on `origin`. */
+export const pageUrl = (origin, page) => (/^https?:\/\//i.test(String(page || '')) ? String(page) : `${origin}${page || '/'}`);
+
 /** A readable page name from its path: "/access-reviews/12" reads "Access reviews". */
 export function pageLabelFromPath(path, fallback = 'Home') {
-  const seg = String(path || '').split(/[?#]/)[0].split('/').filter(Boolean)[0];
+  const seg = String(path || '').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0].split('/').filter(Boolean)[0];
   if (!seg || seg.startsWith(':')) return fallback;
   const words = decodeSafe(seg).replace(/[-_]+/g, ' ').trim();
   return words.charAt(0).toUpperCase() + words.slice(1);
@@ -204,7 +207,7 @@ export function handoffText(r, { origin = '', repo = '', shotPath = id => `/admi
   const lines = [
     `Feedback #${r.id} (${isKind(r.kind) ? KIND_SHORT[r.kind].toLowerCase() : oneLine(r.kind)}) from the ${r.side === 'staff' ? 'staff' : 'user'} pages, ${when} UTC.`,
     '',
-    `Page: ${origin}${oneLine(r.page)}`,
+    `Page: ${oneLine(pageUrl(origin, r.page))}`,
     `Screen: ${oneLine(r.viewport) || 'unknown'}`,
     `Browser: ${oneLine(r.agent) || 'unknown'}`,
     '',

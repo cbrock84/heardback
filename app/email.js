@@ -21,7 +21,7 @@ export function webhookEmail(cfg, log = console.log) {
 export function appConfig(vars) {
   return {
     FEEDBACK_ENABLED: 'true', FEEDBACK_FIXED_NOTICES_ENABLED: 'true', FEEDBACK_EMAIL_ENABLED: 'true', APP_NAME: 'Heardback',
-    ...Object.fromEntries(Object.entries(vars).filter(([k, v]) => typeof v === 'string' && /^(FEEDBACK_|APP_|ADMIN_|GUIDE_|ISSUE_|STAFF_|EMAIL_|DEMO$|TRUSTED_EMAIL_HEADER$|TEAM_SIGNATURE$|SUPPORT_EMAIL$)/.test(k))),
+    ...Object.fromEntries(Object.entries(vars).filter(([k, v]) => typeof v === 'string' && /^(FEEDBACK_|APP_|ADMIN_|GUIDE_|ISSUE_|STAFF_|EMAIL_|EMBED_|DEMO$|TRUSTED_EMAIL_HEADER$|TEAM_SIGNATURE$|SUPPORT_EMAIL$)/.test(k))),
   };
 }
 

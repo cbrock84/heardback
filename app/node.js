@@ -1,5 +1,5 @@
 // Run Heardback as a standalone app on Node 22.5+: SQLite file, screenshots on disk, no dependencies.
-//   APP_SECRET=... ADMIN_PASSWORD=... node app/node.js
+//   node app/node.js   (then open it and choose the admin password; see .env.example for settings)
 // Settings come from environment variables (see .env.example).
 import { createServer } from 'node:http';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -45,7 +45,6 @@ const asset = async name => (ASSETS[name] ? { body: await readFile(join(ROOT, AS
 const config = appConfig(env);
 // Hosts that announce their public address: Render, Railway.
 if (!config.APP_ORIGIN) config.APP_ORIGIN = env.RENDER_EXTERNAL_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${env.PORT || 3000}`);
-if (!config.APP_SECRET) { console.error('Set APP_SECRET to a long random string (for example: openssl rand -hex 32).'); process.exit(1); }
 
 const pending = new Set();
 const handle = createHandler({

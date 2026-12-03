@@ -219,3 +219,60 @@ test('keyboard and view helpers: shortcuts sheet, list/board toggle keeps filter
   assert.match(board, /<article class="tile" draggable="true" data-id="1">/);
   assert.match(await (await a.req('/admin/feedback/1/')).text(), /id="triage"/);
 });
+
+test('first run: no APP_SECRET or ADMIN_PASSWORD, the first visitor sets the admin password once', async () => {
+  const a = app({ APP_SECRET: '', ADMIN_PASSWORD: '' });
+  assert.match(await (await a.req('/')).text(), /Finish setup/);
+  assert.equal((await a.req('/admin/')).headers.get('location'), `${O}/setup`);
+  assert.equal((await a.req('/setup', { method: 'POST', form: { email: 'me@example.com', password: 'short' } })).status, 422);
+  const ok = await a.req('/setup', { method: 'POST', form: { email: 'me@example.com', password: 'a-long-password' } });
+  assert.equal(ok.status, 303);
+  assert.equal((await a.req('/admin/settings/')).status, 200);
+  const other = new Map();
+  assert.equal((await a.req('/setup', { method: 'POST', form: { email: 'x@example.com', password: 'another-password' }, cookies: other })).headers.get('location'), `${O}/signin`);
+  assert.equal((await a.req('/signin', { method: 'POST', form: { email: 'x@example.com', password: 'wrong-password' }, cookies: other })).status, 401);
+  assert.equal((await a.req('/signin', { method: 'POST', form: { email: 'x@example.com', password: 'a-long-password' }, cookies: other })).status, 303);
+  assert.equal((await a.req('/admin/', { cookies: other })).status, 200);
+  assert.ok((await a.db.first("SELECT v FROM hb_settings WHERE scope = 'system' AND k = 'app_secret'", [])).v.length >= 32);
+});
+
+test('embed: script, allowlist, unsigned email, signed identity and the fixed notice', async () => {
+  const a = app();
+  const site = 'https://shop.example.org';
+  const js = await (await a.req('/embed.js')).text();
+  assert.match(js, /attachShadow/);
+  assert.match(js, /https:\/\/fb\.example\.com\/embed\/send/);
+  assert.doesNotMatch(js, /\{known\}/);
+  const css = await a.req('/embed.css');
+  assert.equal(css.headers.get('access-control-allow-origin'), '*');
+  const send = (form, headers = {}) => a.req('/embed/send', { method: 'POST', form, headers: { origin: site, ...headers }, cookies: new Map() });
+  assert.equal((await send({ comment: 'Cart is empty', page: '/cart', email: 'buyer@example.org' })).status, 403); // not allowed yet
+  await a.db.run("INSERT INTO hb_settings (scope, k, v) VALUES ('global', 'embed_origins', ?)", [site]);
+  const pre = await a.req('/embed/send', { method: 'OPTIONS', headers: { origin: site } });
+  assert.equal(pre.status, 204);
+  assert.equal(pre.headers.get('access-control-allow-origin'), site);
+  assert.equal((await send({ comment: 'Cart is empty', page: '/cart' })).status, 422); // needs an email
+  const r1 = await send({ comment: 'Cart is empty', page: '/cart?token=abcdef0123456789xyz', email: 'Buyer@Example.org' });
+  assert.equal(r1.status, 200);
+  assert.equal(r1.headers.get('access-control-allow-origin'), site);
+  const row = await a.db.first('SELECT email, page FROM feedback WHERE id = 1', []);
+  assert.deepEqual({ ...row }, { email: 'buyer@example.org', page: `${site}/cart` });
+
+  // Signed: the identity key comes from Settings > Install.
+  const { identityKey, hmacHex } = await import('../app/embed.js');
+  const key = await identityKey('test-secret-0123456789');
+  assert.match(await (await a.req('/signin', { method: 'POST', form: { email: 'boss@example.com', password: 'pw-admin' } })) && await (await a.req('/admin/settings/')).text(), new RegExp(key));
+  const who = { 'x-hb-user': 'ana@example.org', 'x-hb-sig': await hmacHex(key, 'ana@example.org') };
+  assert.equal((await send({ comment: 'Signed report', page: '/x' }, who)).status, 200);
+  assert.equal((await send({ comment: 'Forged', page: '/x' }, { ...who, 'x-hb-sig': 'bad' })).status, 422);
+  await a.db.run("UPDATE feedback SET status = 'fixed', change_note = 'Works now', notified_at = '2026-01-01' WHERE email = 'ana@example.org'", []);
+  const st = await (await a.req('/embed/status', { headers: { origin: site, ...who }, cookies: new Map() })).json();
+  assert.equal(st.fixed[0].note, 'Works now');
+  assert.deepEqual((await (await a.req('/embed/status', { headers: { origin: site, 'x-hb-user': 'ana@example.org' }, cookies: new Map() })).json()).fixed, []);
+  await a.req('/embed/seen', { method: 'POST', headers: { origin: site, ...who }, cookies: new Map() });
+  assert.deepEqual((await (await a.req('/embed/status', { headers: { origin: site, ...who }, cookies: new Map() })).json()).fixed, []);
+});
+
+test('embed: off in the demo', async () => {
+  assert.equal((await app({ DEMO: 'true' }).req('/embed.js')).status, 404);
+});

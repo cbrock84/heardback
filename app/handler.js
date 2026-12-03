@@ -10,6 +10,8 @@ import * as P from './pages.js';
 import * as A from './admin.js';
 import { seedVisitor, outboxFor, limited } from './demo.js';
 import { loadSettings, saveSettings, setSetting, palette, branded, LOGO_BYTES } from './settings.js';
+import { embedScript, embedCss, embedWidget, PICK_CSS, identityKey, originList, cors, hmacHex } from './embed.js';
+import { appSecret, adminSetup, claimAdmin, checkPassword } from './setup.js';
 import { sniffImage, EXT, isStatus, isPriority, cleanTags, safeBack, snippet, KIND_SHORT } from '../server/feedback-core.js';
 
 const enc = new TextEncoder();
@@ -55,12 +57,67 @@ const EMAIL = /^[^\s@<>"]{1,64}@[^\s@<>"]{1,250}\.[a-z]{2,}$/i;
 
 /**
  * env: { config, db, files, email, background, asset(path) -> {body, type} | null, widgetTemplate }
- * config adds: APP_SECRET (required), ADMIN_PASSWORD, ADMIN_EMAILS, DEMO, TRUSTED_EMAIL_HEADER.
+ * config adds: APP_SECRET, ADMIN_PASSWORD, ADMIN_EMAILS, DEMO, TRUSTED_EMAIL_HEADER, EMBED_ORIGINS.
+ * Without APP_SECRET, one is generated and kept in the database. Without ADMIN_PASSWORD or
+ * ADMIN_EMAILS, the first person to open /setup sets the admin password.
  */
 export function createHandler(env) {
   const cfg = env.config, demo = on(cfg.DEMO);
-  if (!cfg.APP_SECRET || String(cfg.APP_SECRET).length < 16) throw new Error('Set APP_SECRET to a random string of 16 or more characters.');
+  if (cfg.APP_SECRET && String(cfg.APP_SECRET).length < 16) throw new Error('Set APP_SECRET to a random string of 16 or more characters, or leave it empty to have one generated.');
   const admins = String(cfg.ADMIN_EMAILS || '').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+
+  /** /embed.js, its styles, and the reporter endpoints other sites call (CORS, no cookies). */
+  async function embedRoute(req, path, method, secret, url) {
+    const brand = await loadSettings(env.db, 'global', cfg);
+    const origin = cfg.APP_ORIGIN || url.origin;
+    const allowed = originList(brand.embed_origins, cfg.EMBED_ORIGINS);
+    const text = (body, type, extra = {}) => new Response(body, { headers: { 'content-type': `${type}; charset=utf-8`, 'cache-control': 'public, max-age=300', 'x-content-type-options': 'nosniff', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin', ...extra } });
+    if (path === '/embed.js') return text(embedScript(origin, embedWidget(env.widgetTemplate, origin)), 'text/javascript');
+    if (path === '/embed.css') return text(embedCss(String(new TextDecoder().decode((await env.asset('feedback.css'))?.body || new Uint8Array())), palette(brand.brand_color)), 'text/css');
+    if (path === '/embed-page.css') return text(PICK_CSS, 'text/css');
+
+    const h = cors(req, allowed);
+    const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store', ...(h || { vary: 'Origin' }) } });
+    if (!h) return json(403, { ok: false, error: allowed.length ? 'This site is not on the Heardback allowed list.' : 'Add this site under Settings > Install in Heardback.' });
+    if (method === 'OPTIONS') return new Response(null, { status: 204, headers: h });
+    const site = String(req.headers.get('origin')).toLowerCase();
+    const ip = req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || 'local';
+
+    // Signed reporter: x-hb-user + x-hb-sig (HMAC-SHA256 of the email with the identity key).
+    const user = String(req.headers.get('x-hb-user') || '').trim(), sig = String(req.headers.get('x-hb-sig') || '').trim().toLowerCase();
+    const signed = EMAIL.test(user) && sig && timingEq(sig, await hmacHex(await identityKey(secret), user)) ? user.toLowerCase() : null;
+    const kitCtx = async () => branded({ db: env.db, files: env.files, background: env.background, auth: { viewer: async () => null, firstNameFor: async () => '' }, email: env.email, config: cfg, scope: null }, brand, origin);
+
+    if (path === '/embed/status' && method === 'GET') {
+      if (!signed) return json(200, { ok: true, fixed: [] });
+      const rows = await env.db.all("SELECT id, change_note FROM feedback WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL ORDER BY id LIMIT 5", [signed]);
+      return json(200, { ok: true, fixed: rows.map(r => ({ id: r.id, note: String(r.change_note || '').slice(0, 200) })) });
+    }
+    if (method !== 'POST') return json(404, { ok: false });
+    if (await limited(env.db, `${path === '/embed/send' ? 'send' : 'post'}:${ip}`, path === '/embed/send' ? 30 : 600, 600)) return json(429, { ok: false, error: 'Too many requests. Try again in a few minutes.' });
+    if (path === '/embed/seen') {
+      if (signed) await env.db.run("UPDATE feedback SET seen_at = ? WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL", [new Date().toISOString(), signed]);
+      return json(200, { ok: true });
+    }
+    if (path === '/embed/send') {
+      let email = signed;
+      if (!email) {
+        const typed = String((await req.clone().formData().catch(() => null))?.get('email') || '').trim().toLowerCase();
+        if (!EMAIL.test(typed)) return json(422, { ok: false, error: 'Add your email so we can tell you when it is fixed.' });
+        email = typed;
+      }
+      const ctx = await kitCtx(), v = { email, userId: email, orgId: null, side: 'app', isAdmin: false };
+      const r = await s.takeReport(ctx, req, v, { crossOrigin: true, site });
+      if (r.status === 200 && brand.webhook_url) env.background(postWebhook(env.db, brand.webhook_url, r.json.id, origin).catch(() => {}));
+      return json(r.status, r.json);
+    }
+    if (path === '/embed/error') {
+      const v = { email: signed || `visitor@${new URL(site).hostname}`, userId: null, orgId: null, side: 'app', isAdmin: false };
+      const r = await s.takeError(await kitCtx(), req, v, { crossOrigin: true });
+      return json(r.status, r.json);
+    }
+    return json(404, { ok: false });
+  }
 
   return async function handle(req) {
     const url = new URL(req.url), path = url.pathname, method = req.method;
@@ -70,28 +127,35 @@ export function createHandler(env) {
     // Static files first: no identity needed.
     if (path.startsWith('/assets/') && method === 'GET') {
       const a = await env.asset(path.slice(8));
-      return a ? new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff' } }) : new Response('Not found', { status: 404 });
+      // Readable from other sites: the embed imports feedback.js as a module, which needs CORS.
+      return a ? new Response(a.body, { headers: { 'content-type': a.type, 'cache-control': 'public, max-age=3600', 'x-content-type-options': 'nosniff', 'access-control-allow-origin': '*', 'cross-origin-resource-policy': 'cross-origin' } }) : new Response('Not found', { status: 404 });
     }
     if (path === '/healthz') return new Response('ok');
+    const secret = cfg.APP_SECRET || await appSecret(env.db);
+
+    // ---- Embed on other sites: /embed.js, its styles, and the cross-origin reporter endpoints ----
+    if (!demo && (path === '/embed.js' || path === '/embed.css' || path === '/embed-page.css' || path.startsWith('/embed/'))) {
+      return embedRoute(req, path, method, secret, url);
+    }
     if (path === '/robots.txt') return new Response(demo ? 'User-agent: *\nDisallow: /\n' : 'User-agent: *\nDisallow: /admin/\nDisallow: /feedback/\n', { headers: { 'content-type': 'text/plain' } });
 
     // Who is this?
     const set = [];
     let who = null, isAdmin = false;
     if (demo) {
-      let id = await readSigned(cfg.APP_SECRET, req, 'hb_visitor');
+      let id = await readSigned(secret, req, 'hb_visitor');
       if (!id) {
         if (await limited(env.db, `visitor:${ip}`, 20, 3600)) return html(P.layout({ title: 'Slow down', body: '<h1>Too many new sessions</h1><p>Try again in an hour.</p>' }), 429, SECURITY);
         id = crypto.randomUUID().slice(0, 12);
-        set.push(await signedCookie(cfg.APP_SECRET, 'hb_visitor', id, secure, 3600));
+        set.push(await signedCookie(secret, 'hb_visitor', id, secure, 3600));
         await seedVisitor(env.db, id);
       }
       who = { email: `visitor-${id}@demo.invalid`, userId: id, orgId: `v-${id}`, side: 'app', isAdmin: true };
       isAdmin = true;
     } else {
       const hdr = cfg.TRUSTED_EMAIL_HEADER && req.headers.get(cfg.TRUSTED_EMAIL_HEADER);
-      const email = (hdr && EMAIL.test(hdr) ? hdr : await readSigned(cfg.APP_SECRET, req, 'hb_who'))?.toLowerCase() || null;
-      isAdmin = !!email && (admins.includes(email) || (await readSigned(cfg.APP_SECRET, req, 'hb_admin')) === email);
+      const email = (hdr && EMAIL.test(hdr) ? hdr : await readSigned(secret, req, 'hb_who'))?.toLowerCase() || null;
+      isAdmin = !!email && (admins.includes(email) || (await readSigned(secret, req, 'hb_admin')) === email);
       if (email) who = { email, userId: email, orgId: null, side: 'app', isAdmin };
     }
 
@@ -124,15 +188,30 @@ export function createHandler(env) {
       if (await limited(env.db, `${path === '/feedback/send' ? 'send' : 'post'}:${ip}`, cap, 600)) return out({ status: 429, json: { ok: false, error: 'Too many requests. Try again in a few minutes.' } });
     }
 
+    // ---- First run: choose the admin password (only while none is set) ----
+    const needsSetup = !demo && !cfg.ADMIN_PASSWORD && !admins.length && !cfg.TRUSTED_EMAIL_HEADER && !await adminSetup(env.db);
+    if (!demo && path === '/setup') {
+      if (!needsSetup) return Response.redirect(new URL('/signin', url), 303);
+      if (method === 'GET') return page('Set up Heardback', P.setupPage({}));
+      const f = await req.formData(), email = String(f.get('email') || '').trim().toLowerCase(), pw = String(f.get('password') || '');
+      if (!EMAIL.test(email)) return page('Set up Heardback', P.setupPage({ email, error: 'Enter a valid email.' }), 422);
+      if (pw.length < 10) return page('Set up Heardback', P.setupPage({ email, error: 'Use a password of 10 or more characters.' }), 422);
+      if (!await claimAdmin(env.db, email, pw)) return Response.redirect(new URL('/signin', url), 303);
+      const h = new Headers({ location: '/admin/settings/#install' });
+      h.append('set-cookie', await signedCookie(secret, 'hb_who', email, secure));
+      h.append('set-cookie', await signedCookie(secret, 'hb_admin', email, secure, 7 * 86400));
+      return new Response(null, { status: 303, headers: h });
+    }
+
     // ---- Sign in (not in the demo) ----
     if (!demo && path === '/signin') {
-      if (method === 'GET') return page('Sign in', P.signinPage({ adminLogin: !!cfg.ADMIN_PASSWORD, note: 'For trying Heardback out. In production, put it behind your own sign-in and set TRUSTED_EMAIL_HEADER.' }));
+      if (method === 'GET') return page('Sign in', P.signinPage({ adminLogin: !!cfg.ADMIN_PASSWORD || !!await adminSetup(env.db), note: 'For trying Heardback out. In production, put it behind your own sign-in and set TRUSTED_EMAIL_HEADER.' }));
       const f = await req.formData(), email = String(f.get('email') || '').trim().toLowerCase(), pw = String(f.get('password') || '');
-      if (!EMAIL.test(email)) return page('Sign in', P.signinPage({ adminLogin: !!cfg.ADMIN_PASSWORD, error: 'Enter a valid email.' }), 422);
-      if (pw && !(cfg.ADMIN_PASSWORD && timingEq(pw, cfg.ADMIN_PASSWORD))) return page('Sign in', P.signinPage({ adminLogin: true, error: 'That admin password is wrong.' }), 401);
+      if (!EMAIL.test(email)) return page('Sign in', P.signinPage({ adminLogin: !!cfg.ADMIN_PASSWORD || !!await adminSetup(env.db), error: 'Enter a valid email.' }), 422);
+      if (pw && !(cfg.ADMIN_PASSWORD ? timingEq(pw, cfg.ADMIN_PASSWORD) : await checkPassword(pw, await adminSetup(env.db)))) return page('Sign in', P.signinPage({ adminLogin: true, error: 'That admin password is wrong.' }), 401);
       const h = new Headers({ location: '/' });
-      h.append('set-cookie', await signedCookie(cfg.APP_SECRET, 'hb_who', email, secure));
-      if (pw) h.append('set-cookie', await signedCookie(cfg.APP_SECRET, 'hb_admin', email, secure, 7 * 86400));
+      h.append('set-cookie', await signedCookie(secret, 'hb_who', email, secure));
+      if (pw) h.append('set-cookie', await signedCookie(secret, 'hb_admin', email, secure, 7 * 86400));
       return new Response(null, { status: 303, headers: h });
     }
     if (!demo && path === '/signout' && method === 'POST') {
@@ -151,6 +230,7 @@ export function createHandler(env) {
       return r;
     }
 
+    if (path === '/' && method === 'GET' && needsSetup) return page('Set up Heardback', '<h1>Heardback is running</h1><p class="lede">One step left: choose the admin password.</p><p><a class="btn" href="/setup">Finish setup</a></p>');
     if (path === '/' && method === 'GET') return page('Sample page', who ? P.samplePage({ demo }) : '<h1>Heardback</h1><p class="lede">In-app feedback that tells people when their report ships.</p><p><a class="btn" href="/signin">Sign in to try it</a></p>');
     if (demo && path === '/outbox/') return page('Outbox', P.outboxPage(await outboxFor(env.db, who.orgId)));
 
@@ -192,7 +272,7 @@ export function createHandler(env) {
 
     // ---- Admin ----
     if (path === '/admin' || path.startsWith('/admin/')) {
-      if (!who) return Response.redirect(new URL('/signin', url), 303);
+      if (!who) return Response.redirect(new URL(needsSetup ? '/setup' : '/signin', url), 303);
       if (!isAdmin) return page('Admins only', '<h1>Admins only</h1><p>Sign in again with the admin password.</p>', 403);
       const admin = who.email, f = Object.fromEntries(url.searchParams), q = url.searchParams;
       const scope = demo ? ' AND org_id = ?' : '', sa = demo ? [who.orgId] : [];
@@ -252,7 +332,7 @@ export function createHandler(env) {
           }
           return out({ status: 303, redirect: '/admin/settings/?saved=1' });
         }
-        return view({ title: 'Settings', active: 'settings', body: A.settingsPage(brand, { demo }) });
+        return view({ title: 'Settings', active: 'settings', body: A.settingsPage(brand, { demo, install: demo ? null : { origin, key: await identityKey(secret), envOrigins: originList(cfg.EMBED_ORIGINS) } }) });
       }
       const m = path.match(/^\/admin\/feedback\/(\d+)\/(move|shot)?$/);
       if (m) {
