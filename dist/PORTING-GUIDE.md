@@ -44,6 +44,7 @@ keep the behavior, limits and wording.
 25. Review links
 26. Element picker, trail and the board
 27. The standalone app
+28. Page guides
 
 ---
 
@@ -163,6 +164,7 @@ Switches default **off** or empty. Read them from env or the host's settings sto
 | `FEEDBACK_EMAIL_ENABLED` | off | The app emails the reporter on Fixed. Leave off when the review routine emails instead (never both). |
 | `FEEDBACK_ALERT_EMAILS` | empty | Comma-separated addresses that get one email per new report. Empty: no alerts. |
 | `FEEDBACK_STRIP_ENABLED` | on | The blue "tell us what works" line. The green "fixed" line shows regardless. |
+| `FEEDBACK_GUIDES_ENABLED` | on | Page guides behind the ? button (section 28). They show only on pages an admin wrote a guide for. `false` turns them off. |
 | `FEEDBACK_AUDIENCE` | `all` | `all` signed-in users; `admins` only; `allowlist` = `FEEDBACK_DOMAINS` plus `feedback_orgs`; `review` = admins plus people who opened the review link (section 25). |
 | `FEEDBACK_REVIEW_KEY` | secret | The key in the review link. Changing it ends every review session. Unset: the link does nothing. |
 | `FEEDBACK_REVIEW_DAYS` | `14` | How long a review link keeps the widget on for that browser. |
@@ -217,6 +219,10 @@ SELECTOR 300   ELEMENT_TEXT 80   TRAIL 20 x 200 chars   TAGS 8 x 24 chars   SEAR
 - `feedback_orgs`: optional workspace allowlist.
 - `roadmap_items`: admin-managed items reports link to.
 - `feedback_errors`: optional browser error log, when the host has none.
+- `feedback_guides` (2.2): one page guide per `scope` and `page`: `title`, `steps` (JSON
+  `[{text, target}]`), `auto_open`, `version`, `updated_by`, `updated_at`. `scope` is `''` or an
+  organization. `feedback_guide_events`: counts per `scope`, `page`, `kind` and `day`, with no person.
+  Upgrading a 2.1 database: run `migrations/upgrade-2.2.sql` (safe to run again).
 
 Multi-tenant hosts: put `org_id` on a foreign key to the workspace with `ON DELETE CASCADE`, so
 deleting a workspace deletes its reports; screenshot keys start with `feedback/<org>/` so the same
@@ -262,6 +268,8 @@ Paths are suggestions; keep the shapes. Every reporter POST needs a same-origin 
 | GET | `<base>/mine/`, `<base>/mine/<id>/` | | Your feedback; one report (owner only, 404 otherwise; opening sets `seen_at`) |
 | GET | `<base>/mine/<id>/shot`, `/after` | | image bytes (section 19 headers) |
 | GET | `<base>/review?k=<key>&back=<path>` | | `303` to `back`; sets the review cookie when the key matches; `end=1` clears it (section 25) |
+| GET | `<base>/guide?page=<path>` | | `200 {ok, guide}`: `{page, title, steps:[{text, target}], auto, version}` or `null` (section 28) |
+| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes` or `no` | `200 {ok}`; `422` unknown kind; `404` no such guide |
 
 **Use a fixed URL for send.** Do not post the form through a framework "server action" or RPC whose
 endpoint id changes on every deploy: a report written across a deploy fails and is lost.
@@ -278,6 +286,7 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/admin/feedback/feedback.csv` | CSV, newest first, max 5000 rows |
 | GET/POST | `/admin/roadmap/` | Items; `action=ship` calls `shipRoadmapItem()` |
 | GET/POST | `/admin/feedback/orgs/` | Optional audience list |
+| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page` |
 
 ### Review API (section 17)
 
@@ -515,7 +524,7 @@ Single-page apps: POST `<base>/view {path}` on route change instead. Shown on th
 
 `purgeRetention()`, daily:
 
-- Delete `feedback_views` rows older than 90 days.
+- Delete `feedback_views` rows older than 90 days, and `feedback_guide_events` rows older than 365.
 - For reports fixed or closed longer ago than `FEEDBACK_SHOT_RETENTION_DAYS` (default 180) with
   screenshots, delete both files; only when every delete worked, clear the keys and set
   `shots_purged_at`. A failed delete leaves the row for the next run. `0` keeps screenshots.
@@ -869,20 +878,69 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 
 ---
 
+## 28. Page guides
+
+Help for the page in front of you, from the same ? button. An admin writes a short guide for a page:
+a title and up to 12 numbered steps. On that page the ? opens a menu, **Help for this page** and
+**Send feedback**; on every other page it opens the feedback form as before, so nothing changes until
+the first guide is written.
+
+**Writing one** (`/admin/guides/`, `saveGuide()`). *Page* is a path without the query: an exact page
+(`/projects/`), a page shape with `:id` for any number or UUID, as in usage counts
+(`/projects/:id/`), or a prefix ending in `*` (`/settings/*`). An exact page wins, then the shape,
+then the longest `*` prefix (`pickGuide()`). *Steps* are one per line; ending a line with ` | ` and a
+CSS selector lets Show me mark that part of the page. A report's Element field (section 26) is a
+ready-made selector. `**words**` show in bold. *Open by itself* (on by default) opens the guide the
+first time a person visits the page. Changing the title or the steps raises `version`, so the guide
+opens by itself once more for people who saw the old one. Renaming a page keeps its counts.
+
+**The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
+`GET <base>/guide?page=<path>` (and again after each `pushState`, `replaceState` or back/forward, for
+single-page apps). The panel is a non-modal box above the button: the title, the numbered steps,
+**Show me**, and "Did this help? Yes / No". Show me walks the steps one at a time ("Step 2 of 5",
+Back, Next, Done): it adds `.fb-spot` to the step's element (a pulsing outline; no pulse under
+`prefers-reduced-motion`), scrolls it to the middle, and moves on when it is clicked or, for a field,
+changed. A selector that matches a hidden input marks its form's submit button. When the element is
+not on screen the panel says so and Next still works. Esc or ✕ closes it. Step text is set with
+`textContent`, so a guide cannot put markup on the page.
+
+**Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
+(pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per
+day with no person or address stored, and shown on the Guides page for the last 30 days: Opened,
+Show me, Finished and Helped (share of Yes). The page also lists the busiest pages from usage counts
+(section 15) that no guide covers, each with a link that starts a guide for it.
+
+**Scope and the embed.** Guides follow `ctx.scope.orgId` like reports (each demo sandbox has its own,
+seeded with one for the sample page). On other sites the embed calls `/embed/guide` and
+`/embed/guide/event` under the same allowlist as reports; the panel lives in the shadow root and the
+mark goes on the host page's element (`/embed-page.css` carries the `.fb-spot` rule). Paths are
+matched without the site, so one Heardback serving several sites shares guides by path.
+
+**Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
+`data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two
+endpoints to `guideFor()` and `guideEvent()`, and the admin page to `adminGuides()` and `saveGuide()`.
+Leave `data-fb-guide` out of the widget to skip guides entirely. Acceptance: a page with a guide opens
+it once by itself; the ? then shows the menu; Show me marks each step and moves on when it is used;
+a page without a guide opens the form straight from the ?; counts appear on the Guides page.
+
+---
+
 # Appendices: reference source
 
 - Appendix A: `client/widget.html`
 - Appendix B: `client/feedback.css`
 - Appendix C: `client/feedback.js`
-- Appendix D: `server/feedback-core.js`
-- Appendix E: `server/feedback-server.js`
-- Appendix F: `migrations/sqlite.sql`
-- Appendix G: `migrations/postgres.sql`
-- Appendix H: `migrations/upgrade-2.1.sql`
-- Appendix I: `examples/sqlite-adapter.js`
-- Appendix J: `examples/postgres-adapter.js`
-- Appendix K: `routine/feedback-cli.sh`
-- Appendix L: `routine/review-prompt.md`
+- Appendix D: `client/guides.js`
+- Appendix E: `server/feedback-core.js`
+- Appendix F: `server/feedback-server.js`
+- Appendix G: `migrations/sqlite.sql`
+- Appendix H: `migrations/postgres.sql`
+- Appendix I: `migrations/upgrade-2.1.sql`
+- Appendix J: `migrations/upgrade-2.2.sql`
+- Appendix K: `examples/sqlite-adapter.js`
+- Appendix L: `examples/postgres-adapter.js`
+- Appendix M: `routine/feedback-cli.sh`
+- Appendix N: `routine/review-prompt.md`
 
 ---
 
@@ -891,9 +949,23 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 ```html
 <!-- Heardback widget. Render once per full page, right before </body>, for viewers only.
      {base} = the send base (e.g. /feedback), {known} = Known issues URL, {roadmap} = Roadmap URL.
-     Escape every value. Omit a link the viewer may not open. No inline styles or scripts. -->
-<div class="fb-widget" data-fb data-fb-base="{base}/" data-fb-send="{base}/send" data-fb-error="{base}/error" data-fb-lib="/assets/html-to-image.js">
-<button type="button" class="fb-fab" data-fb-open aria-haspopup="dialog" aria-label="Send feedback about this page" title="Send feedback">?</button>
+     Escape every value. Omit a link the viewer may not open. No inline styles or scripts.
+     The ? opens the feedback form, or, on a page with a guide, a menu: Help for this page and Send feedback.
+     Drop data-fb-guide to leave page guides out. -->
+<div class="fb-widget" data-fb data-fb-base="{base}/" data-fb-send="{base}/send" data-fb-error="{base}/error" data-fb-guide="{base}/guide" data-fb-lib="/assets/html-to-image.js">
+<button type="button" class="fb-fab" data-fb-fab aria-haspopup="dialog" aria-expanded="false" aria-label="Send feedback about this page" title="Send feedback">?</button>
+<div class="fb-menu" role="menu" aria-label="Help" data-fb-menu hidden>
+  <button type="button" role="menuitem" data-fb-help>Help for this page</button>
+  <button type="button" role="menuitem" data-fb-open>Send feedback</button>
+</div>
+<section class="fb-guide" role="dialog" aria-labelledby="fb-guide-title" data-fb-guide-panel hidden>
+<header><h2 id="fb-guide-title" tabindex="-1" data-fb-guide-title></h2><button type="button" class="btn-small secondary" data-fb-guide-close aria-label="Close the guide">✕</button></header>
+<ol class="fb-steps" data-fb-steps></ol>
+<p class="fb-step-count" role="status" data-fb-step-count hidden></p>
+<p class="hint" data-fb-step-missing hidden>That part isn’t on screen right now. Scroll or open the right tab, then press Next.</p>
+<footer><button type="button" class="btn" data-fb-show>Show me</button><button type="button" class="btn-small secondary" data-fb-back hidden>Back</button><button type="button" class="btn-small" data-fb-next hidden>Next</button></footer>
+<p class="fb-vote" data-fb-vote-row>Did this help? <button type="button" class="btn-small secondary" data-fb-vote="yes">Yes</button> <button type="button" class="btn-small secondary" data-fb-vote="no">No</button> <span data-fb-thanks hidden>Thanks for telling us.</span></p>
+</section>
 <dialog class="fb-dialog" aria-labelledby="fb-title"><form method="dialog" class="fb-form" data-fb-form>
 <header><h2 id="fb-title">Feedback on this page</h2><button type="submit" value="cancel" formnovalidate class="btn-small secondary" aria-label="Close">✕</button></header>
 <fieldset class="fb-kinds"><legend>What is it?</legend>
@@ -976,6 +1048,25 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 .fb-result.ok { color: var(--ok); }
 .fb-result.warn { color: var(--warn); }
 
+/* page guides: the ? menu, the guide panel, and the mark on the page's own element (Show me) */
+.fb-menu { position: fixed; right: 20px; bottom: 76px; z-index: 61; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-lg); }
+.fb-menu button { display: block; width: 100%; padding: 9px 12px; border: 0; border-radius: var(--r-md); background: none; color: var(--text); font: 500 .875rem/1.3 var(--font); text-align: left; cursor: pointer; }
+.fb-menu button:hover, .fb-menu button:focus-visible { background: var(--tint); color: var(--tint-ink); outline: none; }
+.fb-guide { position: fixed; right: 20px; bottom: 80px; z-index: 61; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 112px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font-size: .875rem; }
+.fb-menu[hidden], .fb-guide[hidden], .fb-guide [hidden] { display: none; }
+.fb-guide header, .fb-guide footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fb-guide footer { justify-content: flex-start; }
+.fb-guide h2 { margin: 0; font-size: 1rem; outline: none; }
+.fb-steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.fb-steps li { padding: 2px 6px; border-radius: var(--r-sm); }
+.fb-steps li.fb-now { background: var(--tint); color: var(--tint-ink); font-weight: 600; }
+.fb-steps li.fb-done { color: var(--muted); }
+.fb-step-count { margin: 0; color: var(--muted); font-size: .8125rem; }
+.fb-vote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .8125rem; }
+.fb-spot { outline: 3px solid var(--primary, #2563eb) !important; outline-offset: 3px !important; border-radius: 4px; box-shadow: 0 0 0 8px rgb(37 99 235 / .18) !important; animation: fb-spot 1.6s ease-in-out infinite; }
+@keyframes fb-spot { 50% { box-shadow: 0 0 0 14px rgb(37 99 235 / .06); } }
+@media (prefers-reduced-motion: reduce) { .fb-spot { animation: none; } }
+
 /* admin and reporter pages */
 .fb-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .fb-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 16px; }
@@ -1017,8 +1108,8 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 .road-card h3 { margin: 0 0 6px; font-size: .9375rem; color: var(--text); }
 .road-card p { margin: 0; color: var(--text-2); font-size: .875rem; }
 
-@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-strip a:first-of-type { margin-left: 0; } }
-@media print { .fb-fab, .fb-strip, .fb-dialog, .fb-pick-box, .fb-pick-hint { display: none !important; } }
+@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-menu, .fb-guide { right: 14px; bottom: 68px; } .fb-strip a:first-of-type { margin-left: 0; } }
+@media print { .fb-fab, .fb-strip, .fb-dialog, .fb-pick-box, .fb-pick-hint, .fb-menu, .fb-guide { display: none !important; } .fb-spot { outline: 0 !important; box-shadow: none !important; } }
 ```
 
 ---
@@ -1036,6 +1127,9 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
 // widget markup (widget.html). Pages without the widget get only the error listeners.
 // On another site, /embed.js loads this file into a shadow root and sets window.__heardback; reports
 // then go to the Heardback app across origins, with no cookies.
+// Page guides (the ? menu, Help for this page, Show me) are in guides.js, next to this file.
+
+import { pageGuides } from './guides.js';
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -1350,6 +1444,9 @@ if (root) {
   pickBtn?.addEventListener('click', pick);
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
+  // The ? itself: the help menu on a page with a guide, the form everywhere else.
+  const guides = pageGuides({ root, credentials, headers: extraHeaders });
+  root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
   // on every deploy: a report written across a deploy then fails and is lost.
@@ -1406,7 +1503,184 @@ for (const sel of document.querySelectorAll('[data-fb-autosubmit]')) sel.addEven
 
 ---
 
-## Appendix D: `server/feedback-core.js`
+## Appendix D: `client/guides.js`
+
+```js
+// Heardback page guides: help for the page in front of you, from the same ? button.
+//
+// On load the widget asks the app for this page's guide (GET <base>/guide?page=/path). With one, the
+// ? opens a small menu: Help for this page, and Send feedback. Without one, the ? opens the feedback
+// form as before. The guide panel shows numbered steps; Show me marks each step's part of the page
+// (its CSS selector), scrolls to it, and moves on when that part is used. A guide opens by itself the
+// first time someone visits its page, once per version. Opens, Show me, finished and Did this help are
+// counted per guide per day, with no one's name on them.
+//
+// Steps are set with textContent, so a guide cannot put markup on the page; **words** show in bold.
+// Imported by feedback.js. Works inside the embed's shadow root: the menu and panel live with the
+// widget, and the mark goes on the host page's own element (the .fb-spot rule is in feedback.css and
+// the embed's page styles).
+
+const SEEN = 'hb-guide:';
+
+/** Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. */
+export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}) }) {
+  const none = { fab: () => false };
+  const url = root?.dataset.fbGuide;
+  const fab = root?.querySelector('[data-fb-fab]'), menu = root?.querySelector('[data-fb-menu]'), panel = root?.querySelector('[data-fb-guide-panel]');
+  if (!url || !fab || !menu || !panel) return none;
+
+  const $ = sel => panel.querySelector(sel);
+  const title = $('[data-fb-guide-title]'), list = $('[data-fb-steps]'), count = $('[data-fb-step-count]'), missing = $('[data-fb-step-missing]');
+  const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
+  const votes = [...panel.querySelectorAll('[data-fb-vote]')];
+  const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null;
+
+  const send = kind => {
+    if (!guide) return;
+    fetch(`${url}/event`, { method: 'POST', credentials, headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify({ page: guide.page, kind }) }).catch(() => {});
+  };
+
+  // ---- The menu ----
+  const items = () => [...menu.querySelectorAll('[role="menuitem"]')].filter(i => !i.hidden);
+  const closeMenu = focus => { menu.hidden = true; fab.setAttribute('aria-expanded', 'false'); if (focus) fab.focus(); };
+  const openMenu = () => { menu.hidden = false; fab.setAttribute('aria-expanded', 'true'); items()[0]?.focus(); };
+  menu.addEventListener('keydown', e => {
+    const all = items(), i = all.indexOf(e.target);
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); all[(i + 1) % all.length]?.focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); all[(i - 1 + all.length) % all.length]?.focus(); }
+    else if (e.key === 'Tab') closeMenu(false);
+  });
+  // Every item closes the menu; Send feedback is a [data-fb-open] button, which feedback.js opens.
+  for (const item of items()) item.addEventListener('click', () => closeMenu(false));
+  root.querySelector('[data-fb-help]')?.addEventListener('click', () => show('open'));
+  document.addEventListener('click', e => { if (!menu.hidden && !e.composedPath().includes(root)) closeMenu(false); });
+
+  // ---- The panel ----
+  function rich(el, text) {
+    el.textContent = '';
+    String(text).split('**').forEach((part, i) => {
+      if (!part) return;
+      if (i % 2) { const b = document.createElement('strong'); b.textContent = part; el.append(b); } else el.append(part);
+    });
+  }
+  function fill() {
+    title.textContent = guide.title;
+    list.textContent = '';
+    for (const st of guide.steps) { const li = document.createElement('li'); rich(li, st.text); list.append(li); }
+    showBtn.hidden = !guide.steps.some(st => st.target);
+    for (const v of votes) v.disabled = false;
+    thanks.hidden = true;
+  }
+
+  /** What a step points at, when it is on the page and on screen. A hidden field marks its form's button. */
+  function target(st) {
+    if (!st?.target) return null;
+    let el = null;
+    try { el = document.querySelector(st.target); } catch { return null; }
+    if (el && el.type === 'hidden') el = el.form?.querySelector('button, [type="submit"]') || null;
+    return el && el.getClientRects().length ? el : null;
+  }
+  function unmark() {
+    spot?.classList.remove('fb-spot');
+    if (spot && waiting) { spot.removeEventListener('click', waiting); spot.removeEventListener('change', waiting); }
+    spot = null; waiting = null;
+  }
+  function step(n) {
+    unmark();
+    at = n;
+    [...list.children].forEach((li, k) => { li.classList.toggle('fb-now', k === at); li.classList.toggle('fb-done', k < at); if (k === at) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current'); });
+    count.hidden = false;
+    count.textContent = `Step ${at + 1} of ${guide.steps.length}`;
+    back.hidden = false; back.disabled = at === 0;
+    next.hidden = false; next.textContent = at === guide.steps.length - 1 ? 'Done' : 'Next';
+    showBtn.hidden = true;
+    const st = guide.steps[at], el = target(st);
+    missing.hidden = !!el || !st.target;
+    if (!el) return;
+    spot = el;
+    el.classList.add('fb-spot');
+    el.scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
+    // Using the marked part moves on (a link or a submit may leave the page first, which is fine).
+    waiting = () => { if (at < guide.steps.length - 1) setTimeout(() => step(at + 1), 0); };
+    el.addEventListener('click', waiting, { once: true });
+    if (el.matches('input, select, textarea')) el.addEventListener('change', waiting, { once: true });
+  }
+  function reset() {
+    unmark(); at = -1;
+    for (const li of list.children) { li.classList.remove('fb-now', 'fb-done'); li.removeAttribute('aria-current'); }
+    count.hidden = true; missing.hidden = true; back.hidden = true; next.hidden = true;
+    showBtn.hidden = !guide?.steps.some(st => st.target);
+  }
+  function show(kind) {
+    if (!guide) return;
+    reset();
+    panel.hidden = false;
+    send(kind);
+    title.focus({ preventScroll: true });
+  }
+  const hide = focus => { reset(); panel.hidden = true; if (focus) fab.focus(); };
+
+  $('[data-fb-guide-close]').addEventListener('click', () => hide(true));
+  panel.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); hide(true); } });
+  showBtn.addEventListener('click', () => { send('show'); step(0); });
+  back.addEventListener('click', () => { if (at > 0) step(at - 1); });
+  next.addEventListener('click', () => { if (at >= guide.steps.length - 1) { send('done'); hide(true); } else step(at + 1); });
+  for (const v of votes) v.addEventListener('click', () => {
+    send(v.dataset.fbVote);
+    for (const o of votes) o.disabled = true;
+    thanks.hidden = false;
+  });
+
+  // ---- Which guide, on this page ----
+  const seenKey = g => `${SEEN}${g.page}`;
+  const seen = g => { try { return localStorage.getItem(seenKey(g)) === String(g.version); } catch { return true; } };
+  const markSeen = g => { try { localStorage.setItem(seenKey(g), String(g.version)); } catch { /* private mode */ } };
+  function labels() {
+    fab.setAttribute('aria-haspopup', guide ? 'menu' : 'dialog');
+    fab.setAttribute('aria-label', guide ? 'Help and feedback for this page' : 'Send feedback about this page');
+    fab.title = guide ? 'Help and feedback' : 'Send feedback';
+  }
+  async function load() {
+    const path = location.pathname;
+    if (path === loadedFor) return;
+    loadedFor = path;
+    if (guide) hide(false);
+    closeMenu(false);
+    guide = null; labels();
+    try {
+      const res = await fetch(`${url}?page=${encodeURIComponent(path)}`, { credentials, headers: headers() });
+      const out = res.ok ? await res.json() : null;
+      if (loadedFor !== path || !out?.guide?.steps?.length) return;
+      guide = out.guide;
+    } catch { return; }
+    labels(); fill();
+    // First visit: open by itself once, unless the feedback form is open.
+    if (guide.auto && !seen(guide) && !root.querySelector('dialog[open]')) { markSeen(guide); show('auto'); }
+    else markSeen(guide);
+  }
+  // Apps that change pages without a reload: look again after each page change.
+  for (const k of ['pushState', 'replaceState']) {
+    const plain = history[k].bind(history);
+    history[k] = (...a) => { const out = plain(...a); queueMicrotask(load); return out; };
+  }
+  addEventListener('popstate', load);
+  load();
+
+  return {
+    fab() {
+      if (!guide) return false;
+      if (menu.hidden) openMenu(); else closeMenu(false);
+      return true;
+    },
+  };
+}
+```
+
+---
+
+## Appendix E: `server/feedback-core.js`
 
 ```js
 // feedback-core.js: the pure half of the kit. No I/O, no framework, no globals beyond the
@@ -1448,6 +1722,10 @@ export const LIMITS = Object.freeze({
   TAG_CHARS: 24,
   SEARCH: 100,
   REVIEW_DAYS: 14,
+  GUIDE_PAGE: 200,
+  GUIDE_STEPS: 12,
+  GUIDES: 200,
+  GUIDE_EVENT_DAYS: 365,
 });
 
 export const isKind = v => typeof v === 'string' && Object.hasOwn(KINDS, v);
@@ -1512,6 +1790,57 @@ export function cleanGuideUrl(raw, allowedOrigins = []) {
 export function cleanSteps(raw) {
   const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n') : [];
   return list.map(x => String(x).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS)).filter(Boolean).slice(0, LIMITS.STEPS);
+}
+
+// ---- Page guides ----
+
+/** What the widget reports about a guide, counted per day: opened from the menu, opened by itself on a first visit, Show me, finished, and Did this help. */
+export const GUIDE_EVENTS = { open: 'Opened', auto: 'Opened by itself', show: 'Show me', done: 'Finished', yes: 'Helped', no: 'Did not help' };
+export const isGuideEvent = v => typeof v === 'string' && Object.hasOwn(GUIDE_EVENTS, v);
+
+/**
+ * A guide's page: a path on the site, without the query. ":id" stands for any number or UUID, as in
+ * usage counts ("/projects/:id/"), and a trailing "*" covers every page under it ("/settings/*").
+ */
+export function cleanGuidePage(raw) {
+  let s = String(raw ?? '').trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  if (!s.startsWith('/') || s[1] === '/' || s[1] === '\\') return null;
+  const star = s.endsWith('*');
+  s = s.replace(/\*+$/, '');
+  if (/[\s*<>"'`\\]/.test(s) || s.length > LIMITS.GUIDE_PAGE - 1) return null;
+  return s + (star ? '*' : '');
+}
+
+/**
+ * A guide's steps: an array of { text, target } or text with one step per line, "What to do | CSS selector".
+ * The selector is optional: with one, Show me marks that part of the page. Numbering is stripped;
+ * at most 12 steps of 240 characters, selectors up to 300.
+ */
+export function cleanGuideSteps(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw ?? '').split('\n');
+  return list.map(x => {
+    let text = '', target = '';
+    if (x && typeof x === 'object') ({ text = '', target = '' } = x);
+    else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
+    return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
+  }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
+}
+
+/** Steps back to the one-per-line text the admin form edits. */
+export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+
+/** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
+export function pickGuide(guides, path) {
+  const p = String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/';
+  const shape = viewShape(p);
+  let best = null;
+  for (const g of guides || []) {
+    if (g.page === p) return g;
+    if (g.page === shape) best = best && !best.page.endsWith('*') ? best : g;
+    else if (g.page.endsWith('*') && (p.startsWith(g.page.slice(0, -1)) || shape.startsWith(g.page.slice(0, -1)))
+      && (!best || (best.page.endsWith('*') && g.page.length > best.page.length))) best = g;
+  }
+  return best;
 }
 
 /** A stored page as a link: reports from an embedded widget keep their site's origin; others are paths on `origin`. */
@@ -1673,7 +2002,7 @@ export function timingSafeEqual(a, b) {
 
 ---
 
-## Appendix E: `server/feedback-server.js`
+## Appendix F: `server/feedback-server.js`
 
 ```js
 // feedback-server.js: framework-neutral reference implementation. Port it to the host's
@@ -1696,7 +2025,7 @@ export function timingSafeEqual(a, b) {
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -1991,6 +2320,7 @@ export async function sweep(ctx) {
 export async function purgeRetention(ctx) {
   if (!feedbackOn(ctx)) return { skipped: 'off' };
   const views = await ctx.db.run('DELETE FROM feedback_views WHERE day < ?', [daysAgo(LIMITS.VIEW_DAYS).slice(0, 10)]);
+  await ctx.db.run('DELETE FROM feedback_guide_events WHERE day < ?', [daysAgo(LIMITS.GUIDE_EVENT_DAYS).slice(0, 10)]).catch(() => {}); // before the 2.2 upgrade: no table yet
   const keepDays = num(ctx, 'FEEDBACK_SHOT_RETENTION_DAYS', LIMITS.SHOT_RETENTION_DAYS);
   let shots = 0;
   if (keepDays > 0) {
@@ -2300,6 +2630,90 @@ export async function routinePatch(ctx, id, body) {
   return { status: 200, json: { ok: true, notice } };
 }
 
+// ---- Page guides ----
+// Numbered steps for the page in front of you, behind the same ? button (client/guides.js). Admins
+// write them; the widget asks for the page's guide on load. On unless FEEDBACK_GUIDES_ENABLED is "false".
+
+export const guidesOn = ctx => feedbackOn(ctx) && !['false', '0', false].includes(ctx.config.FEEDBACK_GUIDES_ENABLED);
+const guideScope = ctx => String(ctx.scope?.orgId ?? '');
+const guideSteps = raw => { try { return cleanGuideSteps(JSON.parse(raw || '[]')); } catch { return []; } };
+const guideOut = r => (r ? { page: r.page, title: r.title, steps: guideSteps(r.steps), auto: Number(r.auto_open) === 1, version: Number(r.version) || 1 } : null);
+const GUIDE_COLS = 'page, title, steps, auto_open, version, updated_by, updated_at';
+
+/** GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null. */
+export async function guideFor(ctx, page) {
+  if (!guidesOn(ctx)) return { status: 200, json: { ok: true, guide: null } };
+  const path = cleanPage(String(page || '/')).split('?')[0] || '/';
+  const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page = ? OR page = ? OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
+    [guideScope(ctx), path, viewShape(path), '%*']);
+  return { status: 200, json: { ok: true, guide: guideOut(pickGuide(rows, path)) } };
+}
+
+/** POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide today. No person is stored. */
+export async function guideEvent(ctx, body) {
+  if (!guidesOn(ctx)) return { status: 404, json: { ok: false } };
+  const page = cleanGuidePage(body?.page), kind = body?.kind;
+  if (!page || !isGuideEvent(kind)) return { status: 422, json: { ok: false } };
+  if (!await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page])) return { status: 404, json: { ok: false } };
+  await ctx.db.run(`INSERT INTO feedback_guide_events (scope, page, kind, day, n) VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT (scope, page, kind, day) DO UPDATE SET n = feedback_guide_events.n + 1`, [guideScope(ctx), page, kind, today()]);
+  return { status: 200, json: { ok: true } };
+}
+
+/**
+ * The admin Guides page: every guide with its last 30 days of opens, Show me, finished and Did this help,
+ * the guide being edited, and the most visited pages (usage counts, section 15) that no guide covers yet.
+ */
+export async function adminGuides(ctx, editPage = '') {
+  const since = daysAgo(30).slice(0, 10), sc = guideScope(ctx);
+  const [rows, events, visited] = await Promise.all([
+    ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? ORDER BY page LIMIT ${LIMITS.GUIDES}`, [sc]),
+    ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
+    ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
+  ]);
+  const counts = {};
+  for (const e of events) (counts[e.page] ||= Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])))[e.kind] = Number(e.n);
+  const guides = rows.map(r => ({ ...guideOut(r), updated_by: r.updated_by, updated_at: r.updated_at, counts: counts[r.page] || Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])) }));
+  const want = cleanGuidePage(editPage);
+  return {
+    guides, edit: want ? guides.find(g => g.page === want) || null : null,
+    next: visited.filter(v => !v.path.startsWith('/admin') && !pickGuide(guides, v.path)).slice(0, 10).map(v => ({ path: v.path, views: Number(v.views), people: Number(v.people) })),
+  };
+}
+
+/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
+export async function saveGuide(ctx, f, adminEmail) {
+  const sc = guideScope(ctx);
+  if (f.get('action') === 'delete') {
+    const page = cleanGuidePage(f.get('page'));
+    if (page) {
+      await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+      await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+    }
+    return { status: 303, redirect: '/admin/guides/?deleted=1' };
+  }
+  const page = cleanGuidePage(f.get('page')), title = str(f.get('title'), LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(f.get('steps'));
+  const was = cleanGuidePage(f.get('was')), auto = f.get('auto_open') ? 1 : 0;
+  const back = e => ({ status: 303, redirect: `/admin/guides/?e=${e}${was ? `&page=${encodeURIComponent(was)}` : ''}` });
+  if (!page) return back('page');
+  if (!title || !steps.length) return back('steps');
+  const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
+  if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
+  if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
+  const json = JSON.stringify(steps);
+  // A changed title or steps raise the version, so the guide opens by itself once more for people who saw the old one.
+  const version = old ? Number(old.version) + (old.title !== title || old.steps !== json ? 1 : 0) : 1;
+  if (old) {
+    await ctx.db.run('UPDATE feedback_guides SET page = ?, title = ?, steps = ?, auto_open = ?, version = ?, updated_by = ?, updated_at = ? WHERE scope = ? AND page = ?',
+      [page, title, json, auto, version, adminEmail, iso(), sc, was || page]);
+    if (was && was !== page) await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+  } else {
+    await ctx.db.run('INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [sc, page, title, json, auto, version, adminEmail, iso()]);
+  }
+  return { status: 303, redirect: `/admin/guides/?saved=1&page=${encodeURIComponent(page)}` };
+}
+
 // ---- Emails ----
 
 const ACCENT = ctx => ctx.config.EMAIL_ACCENT || '#1f2937';
@@ -2350,12 +2764,12 @@ export function newReportEmail(ctx, r) {
   };
 }
 
-export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS };
+export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS, GUIDE_EVENTS };
 ```
 
 ---
 
-## Appendix F: `migrations/sqlite.sql`
+## Appendix G: `migrations/sqlite.sql`
 
 ```sql
 -- Heardback schema, SQLite. One migration; split as you like. Timestamps are ISO-8601 UTC text
@@ -2445,6 +2859,27 @@ CREATE TABLE IF NOT EXISTS feedback_orgs (       -- optional: FEEDBACK_ORGS_ENAB
   added_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps behind the ? button
+  scope      TEXT NOT NULL DEFAULT '',          -- '' for the whole app, or an organization (ctx.scope.orgId)
+  page       TEXT NOT NULL,                      -- "/projects/", "/projects/:id/" or "/settings/*"
+  title      TEXT NOT NULL,
+  steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
+  auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
+  version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (scope, page)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
+  scope TEXT NOT NULL DEFAULT '',
+  page  TEXT NOT NULL,
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
+  n     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, page, kind, day)
+);
+
 CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has no error log
   ref         TEXT PRIMARY KEY,                  -- "<page shape> <message>", <= 200
   message     TEXT NOT NULL,
@@ -2461,7 +2896,7 @@ CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has 
 
 ---
 
-## Appendix G: `migrations/postgres.sql`
+## Appendix H: `migrations/postgres.sql`
 
 ```sql
 -- Heardback schema, Postgres. One migration; split as you like. The reference server writes ISO-8601 UTC strings;
@@ -2551,6 +2986,27 @@ CREATE TABLE IF NOT EXISTS feedback_orgs (       -- optional: FEEDBACK_ORGS_ENAB
   added_at TIMESTAMPTZ NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps behind the ? button
+  scope      TEXT NOT NULL DEFAULT '',          -- '' for the whole app, or an organization (ctx.scope.orgId)
+  page       TEXT NOT NULL,                      -- "/projects/", "/projects/:id/" or "/settings/*"
+  title      TEXT NOT NULL,
+  steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
+  auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
+  version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (scope, page)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
+  scope TEXT NOT NULL DEFAULT '',
+  page  TEXT NOT NULL,
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
+  n     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, page, kind, day)
+);
+
 CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has no error log
   ref         TEXT PRIMARY KEY,                  -- "<page shape> <message>", <= 200
   message     TEXT NOT NULL,
@@ -2567,7 +3023,7 @@ CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has 
 
 ---
 
-## Appendix H: `migrations/upgrade-2.1.sql`
+## Appendix I: `migrations/upgrade-2.1.sql`
 
 ```sql
 -- Upgrade a 2.0 database to 2.1. Runs unchanged on SQLite and Postgres (on Postgres, BIGINT
@@ -2583,7 +3039,37 @@ CREATE INDEX IF NOT EXISTS feedback_dup ON feedback (duplicate_of);
 
 ---
 
-## Appendix I: `examples/sqlite-adapter.js`
+## Appendix J: `migrations/upgrade-2.2.sql`
+
+```sql
+-- Upgrade a 2.1 database to 2.2: page guides. Runs unchanged on SQLite, D1 and Postgres, and is safe to
+-- run again (CREATE ... IF NOT EXISTS). The same tables are in sqlite.sql and postgres.sql for new installs.
+
+CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps behind the ? button
+  scope      TEXT NOT NULL DEFAULT '',          -- '' for the whole app, or an organization (ctx.scope.orgId)
+  page       TEXT NOT NULL,                      -- "/projects/", "/projects/:id/" or "/settings/*"
+  title      TEXT NOT NULL,
+  steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
+  auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
+  version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  updated_by TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (scope, page)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
+  scope TEXT NOT NULL DEFAULT '',
+  page  TEXT NOT NULL,
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
+  n     INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, page, kind, day)
+);
+```
+
+---
+
+## Appendix K: `examples/sqlite-adapter.js`
 
 ```js
 // A db adapter over Node's built-in SQLite (node:sqlite, Node 22.5+). Also used by the tests.
@@ -2617,7 +3103,7 @@ export function memoryFiles() {
 
 ---
 
-## Appendix J: `examples/postgres-adapter.js`
+## Appendix L: `examples/postgres-adapter.js`
 
 ```js
 // A db adapter for Postgres. `client` is anything with query(text, params) -> { rows, rowCount }:
@@ -2635,7 +3121,7 @@ export function postgresDb(client) {
 
 ---
 
-## Appendix K: `routine/feedback-cli.sh`
+## Appendix M: `routine/feedback-cli.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -2678,7 +3164,7 @@ esac
 
 ---
 
-## Appendix L: `routine/review-prompt.md`
+## Appendix N: `routine/review-prompt.md`
 
 ````markdown
 # Review routine prompt

@@ -37,7 +37,19 @@ export async function seedVisitor(db, id) {
       x.element ? JSON.stringify(x.element) : null, x.trail ? JSON.stringify(x.trail) : null, x.status, x.title || null, x.priority || null, x.tags || null,
       x.change_note || null, x.change_kind || null, fixed ? ago(10) : null, fixed ? 'shown in the app' : null, fixed ? ago(9) : null, ago(x.min), ago(x.min - 1), 'sample@demo.invalid']);
   }
+  await db.run('INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, updated_by, updated_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)',
+    [org, GUIDE.page, GUIDE.title, JSON.stringify(GUIDE.steps), 'sample@demo.invalid', ago(60 * 24)]);
 }
+
+// The sample page's guide, so the ? shows Help for this page in the demo.
+const GUIDE = {
+  page: '/', title: 'Find your way around the board', steps: [
+    { text: 'Each card is a project, with its due date and status.', target: '[data-testid="projects"]' },
+    { text: '**Billing export** has no due date. Press **Open** on it.', target: 'button[aria-label="Open Billing export"]' },
+    { text: 'Your name is under **Account**. Change it here.', target: 'input[name="display_name"]' },
+    { text: 'Something wrong? Press **?** and pick **Send feedback**. **Point at it on the page** shows exactly where.', target: '' },
+  ],
+};
 
 const ROADMAP = [
   ['Spreadsheet export for projects', 'Download any project list as a spreadsheet.', 'progress'],
@@ -55,7 +67,7 @@ export async function ensureRoadmap(db) {
 
 /**
  * The wipe (run every 10 minutes): each sandbox is deleted an hour after it was made, with its
- * screenshots, emails and page counts. The visitor's cookie expires at the same time.
+ * screenshots, emails, guides and page counts. The visitor's cookie expires at the same time.
  * Sandboxes go in batches with one statement per table, so a busy hour costs a few dozen queries
  * per run instead of several per sandbox (D1 caps queries per invocation).
  */
@@ -74,6 +86,8 @@ export async function wipeDemo(db, files, maxAgeMinutes = 60, { batch = 90, maxB
     await db.run(`DELETE FROM feedback WHERE org_id IN (${qs})`, orgs);
     await db.run(`DELETE FROM hb_outbox WHERE org_id IN (${qs})`, orgs);
     await db.run(`DELETE FROM hb_settings WHERE scope IN (${qs})`, orgs);
+    await db.run(`DELETE FROM feedback_guides WHERE scope IN (${qs})`, orgs);
+    await db.run(`DELETE FROM feedback_guide_events WHERE scope IN (${qs})`, orgs);
     await db.run(`DELETE FROM feedback_views WHERE email IN (${qs})`, emails);
     await db.run(`DELETE FROM feedback_strip_hidden WHERE email IN (${qs})`, emails);
     await db.run(`DELETE FROM hb_visitors WHERE id IN (${qs})`, ids);

@@ -7,3 +7,4 @@ data/
 app/public/feedback.js
 app/public/feedback.css
 wrangler.demo.jsonc
+app/public/guides.js

@@ -1,8 +1,22 @@
 <!-- Heardback widget. Render once per full page, right before </body>, for viewers only.
      {base} = the send base (e.g. /feedback), {known} = Known issues URL, {roadmap} = Roadmap URL.
-     Escape every value. Omit a link the viewer may not open. No inline styles or scripts. -->
-<div class="fb-widget" data-fb data-fb-base="{base}/" data-fb-send="{base}/send" data-fb-error="{base}/error" data-fb-lib="/assets/html-to-image.js">
-<button type="button" class="fb-fab" data-fb-open aria-haspopup="dialog" aria-label="Send feedback about this page" title="Send feedback">?</button>
+     Escape every value. Omit a link the viewer may not open. No inline styles or scripts.
+     The ? opens the feedback form, or, on a page with a guide, a menu: Help for this page and Send feedback.
+     Drop data-fb-guide to leave page guides out. -->
+<div class="fb-widget" data-fb data-fb-base="{base}/" data-fb-send="{base}/send" data-fb-error="{base}/error" data-fb-guide="{base}/guide" data-fb-lib="/assets/html-to-image.js">
+<button type="button" class="fb-fab" data-fb-fab aria-haspopup="dialog" aria-expanded="false" aria-label="Send feedback about this page" title="Send feedback">?</button>
+<div class="fb-menu" role="menu" aria-label="Help" data-fb-menu hidden>
+  <button type="button" role="menuitem" data-fb-help>Help for this page</button>
+  <button type="button" role="menuitem" data-fb-open>Send feedback</button>
+</div>
+<section class="fb-guide" role="dialog" aria-labelledby="fb-guide-title" data-fb-guide-panel hidden>
+<header><h2 id="fb-guide-title" tabindex="-1" data-fb-guide-title></h2><button type="button" class="btn-small secondary" data-fb-guide-close aria-label="Close the guide">✕</button></header>
+<ol class="fb-steps" data-fb-steps></ol>
+<p class="fb-step-count" role="status" data-fb-step-count hidden></p>
+<p class="hint" data-fb-step-missing hidden>That part isn’t on screen right now. Scroll or open the right tab, then press Next.</p>
+<footer><button type="button" class="btn" data-fb-show>Show me</button><button type="button" class="btn-small secondary" data-fb-back hidden>Back</button><button type="button" class="btn-small" data-fb-next hidden>Next</button></footer>
+<p class="fb-vote" data-fb-vote-row>Did this help? <button type="button" class="btn-small secondary" data-fb-vote="yes">Yes</button> <button type="button" class="btn-small secondary" data-fb-vote="no">No</button> <span data-fb-thanks hidden>Thanks for telling us.</span></p>
+</section>
 <dialog class="fb-dialog" aria-labelledby="fb-title"><form method="dialog" class="fb-form" data-fb-form>
 <header><h2 id="fb-title">Feedback on this page</h2><button type="submit" value="cancel" formnovalidate class="btn-small secondary" aria-label="Close">✕</button></header>
 <fieldset class="fb-kinds"><legend>What is it?</legend>

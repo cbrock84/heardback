@@ -88,6 +88,7 @@ export function createHandler(env) {
     const signed = EMAIL.test(user) && sig && timingEq(sig, await hmacHex(await identityKey(secret), user)) ? user.toLowerCase() : null;
     const kitCtx = async () => branded({ db: env.db, files: env.files, background: env.background, auth: { viewer: async () => null, firstNameFor: async () => '' }, email: env.email, config: cfg, scope: null }, brand, origin);
 
+    if (path === '/embed/guide' && method === 'GET') return json(200, (await s.guideFor(await kitCtx(), new URL(req.url).searchParams.get('page'))).json);
     if (path === '/embed/status' && method === 'GET') {
       if (!signed) return json(200, { ok: true, fixed: [] });
       const rows = await env.db.all("SELECT id, change_note FROM feedback WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL ORDER BY id LIMIT 5", [signed]);
@@ -111,6 +112,7 @@ export function createHandler(env) {
       if (r.status === 200 && brand.webhook_url) env.background(postWebhook(env.db, brand.webhook_url, r.json.id, origin).catch(() => {}));
       return json(r.status, r.json);
     }
+    if (path === '/embed/guide/event') { const r = await s.guideEvent(await kitCtx(), await req.json().catch(() => null)); return json(r.status, r.json); }
     if (path === '/embed/error') {
       const v = { email: signed || `visitor@${new URL(site).hostname}`, userId: null, orgId: null, side: 'app', isAdmin: false };
       const r = await s.takeError(await kitCtx(), req, v, { crossOrigin: true });
@@ -257,6 +259,8 @@ export function createHandler(env) {
         return out(r);
       }
       if (path === '/feedback/error' && method === 'POST') return out(await s.takeError(ctx, req, v));
+      if (path === '/feedback/guide' && method === 'GET') return out(await s.guideFor(ctx, url.searchParams.get('page')));
+      if (path === '/feedback/guide/event' && method === 'POST') return out(await s.guideEvent(ctx, await req.json().catch(() => null)));
       if (path === '/feedback/hide' && method === 'POST') return out(await s.hideStrip(ctx, req, v));
       if (path === '/feedback/view' && method === 'POST') { const b = await req.json().catch(() => ({})); await s.countView(ctx, v, String(b.path || '/')); return new Response(null, { status: 204 }); }
       if (path === '/feedback/known/') return page('Known issues', P.knownPage(await scopedKnown(ctx, demo, who)));
@@ -303,6 +307,10 @@ export function createHandler(env) {
           return out({ status: 303, redirect: '/admin/roadmap/?saved=1' });
         }
         return view({ title: 'Roadmap', active: 'roadmap', body: A.roadmapAdminPage(await env.db.all('SELECT * FROM roadmap_items ORDER BY bucket, sort, id DESC LIMIT 200', []), { roadmapWrites: !demo }) });
+      }
+      if (path === '/admin/guides/') {
+        if (method === 'POST') return out(await s.saveGuide(ctx, await req.formData(), admin));
+        return view({ title: 'Guides', active: 'guides', body: A.guidesPage(await s.adminGuides(ctx, q.get('page') || ''), { query: q, on: s.guidesOn(ctx) }) });
       }
       if (path === '/admin/settings/preview') {
         const m = await s.fixedEmail(ctx, sampleReport(admin));
@@ -386,6 +394,7 @@ function flashFor(q) {
   if (q.get('merged')) return { kind: 'ok', text: `Merged #${Number(q.get('merged'))} into this report.` };
   if (q.get('unmerged')) return { kind: 'ok', text: 'Unmerged.' };
   if (q.get('linked')) return { kind: 'ok', text: 'Added to the roadmap.' };
+  if (q.get('deleted')) return { kind: 'ok', text: 'Guide deleted.' };
   if (q.get('saved')) {
     const n = q.get('notice');
     return { kind: 'ok', text: `Saved.${n === 'emailed' ? ' The reporter was emailed.' : n === 'email failed' ? ' The email to the reporter failed; it will be retried.' : n === s.SHOWN ? ' The reporter will see it in the app.' : ''}` };

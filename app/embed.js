@@ -58,8 +58,10 @@ input[type=radio],input[type=checkbox]{padding:0}
 ${feedbackCss}`;
 }
 
-/** Light-DOM styles for the element picker's outline and hint, which sit over the host page. */
-export const PICK_CSS = `.fb-pick-box{position:fixed;z-index:2147483646;pointer-events:none;border:2px dashed #2453d6;border-radius:4px;background:rgb(37 99 235 / .08)}
+/** Light-DOM styles for the element picker's outline and hint, which sit over the host page, and the Show me mark on the page's own element. */
+export const PICK_CSS = `.fb-spot{outline:3px solid #2453d6!important;outline-offset:3px!important;border-radius:4px;box-shadow:0 0 0 8px rgb(37 99 235 / .18)!important}
+@media print{.fb-spot{outline:0!important;box-shadow:none!important}}
+.fb-pick-box{position:fixed;z-index:2147483646;pointer-events:none;border:2px dashed #2453d6;border-radius:4px;background:rgb(37 99 235 / .08)}
 .fb-pick-hint{position:fixed;z-index:2147483647;left:50%;bottom:20px;transform:translateX(-50%);padding:8px 14px;border-radius:999px;background:#101828;color:#fff;font:14px/1.4 system-ui,sans-serif;box-shadow:0 12px 24px rgb(16 24 40 / .16);pointer-events:none}`;
 
 /** The widget markup for the shadow root: absolute URLs, an email field, no reporter-page links. */

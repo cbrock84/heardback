@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased (2.2.0)
+
+### Added (page guides)
+- Help for the page in front of you, from the same ? button. Admins write a guide for a page on the new
+  Guides page: a title and up to 12 steps, one per line, each optionally ending in ` | ` and a CSS selector.
+  Pages can be exact (`/projects/`), a shape (`/projects/:id/`) or a prefix (`/settings/*`).
+- On a page with a guide, the ? opens a menu: Help for this page and Send feedback. Every other page
+  keeps the one-press feedback form.
+- Show me walks the steps one at a time: it highlights the step's button or field on the page, scrolls
+  to it, and moves on when it is clicked or changed. Works inside the embed's shadow root on other sites.
+- A guide opens by itself the first time someone visits its page, and once more after it changes.
+  Turn that off per guide to keep it in the menu only.
+- Did this help, plus opens, Show me and finished counts per guide per day (no names stored), shown on
+  the Guides page with the busiest pages that have no guide yet.
+- Single-page apps: the widget looks for the page's guide again after each route change.
+- Demo sandboxes start with a guide for the sample page.
+- `client/guides.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
+  `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), section 28 of the guide.
+
+### Changed
+- The ? button carries `data-fb-fab` instead of `data-fb-open`; the menu's Send feedback item and any
+  other `[data-fb-open]` element still open the form. Hosts that copied `widget.html` should copy it again.
+
 ## 2.1.0 (2026-12-08)
 
 ### Added (install)

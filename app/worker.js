@@ -3,6 +3,7 @@
 import schema from '../migrations/sqlite.sql';
 import appSchema from '../migrations/app.sql';
 import upgrade from '../migrations/upgrade-2.1.sql';
+import upgrade22 from '../migrations/upgrade-2.2.sql';
 import widgetHtml from '../client/widget.html';
 import { sweep, purgeRetention } from '../server/feedback-server.js';
 import { createHandler } from './handler.js';
@@ -37,12 +38,13 @@ async function migrate(D) {
   }
   for (const stmt of statements(appSchema)) await D.prepare(stmt).run(); // CREATE ... IF NOT EXISTS: adds tables new in this version
   for (const stmt of statements(upgrade)) await D.prepare(stmt).run().catch(() => {}); // already applied: duplicate column
+  for (const stmt of statements(upgrade22)) await D.prepare(stmt).run(); // page guides: CREATE ... IF NOT EXISTS
   migrated = true;
 }
 
 const widgetTemplate = widgetHtml.split('<!-- Strip:')[0].replace(/<!--[\s\S]*?-->\s*/, '');
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const NAMES = new Set(['feedback.js', 'feedback.css', 'app.css', 'admin.css', 'admin.js', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
+const NAMES = new Set(['feedback.js', 'guides.js', 'feedback.css', 'app.css', 'admin.css', 'admin.js', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
 
 /** A handler per request (cheap), so background work attaches to that request's waitUntil. */
 function handlerFor(env, origin, waitUntil) {

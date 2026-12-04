@@ -351,3 +351,44 @@ test('review links: widget only for admins and people with the link', async () =
   const end = await s.startReview(ctx, new Request(`${ORIGIN}/feedback/review?end=1`));
   assert.match(end.headers['set-cookie'], /Max-Age=0/);
 });
+
+test('page guides: the guide for a page, counts, edits and scope', async () => {
+  const form = o => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; };
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide, null);
+  assert.equal((await s.saveGuide(ctx, form({ action: 'save', page: 'projects', title: 'x', steps: 'y' }), 'admin@example.com')).redirect, '/admin/guides/?e=page');
+  assert.equal((await s.saveGuide(ctx, form({ action: 'save', page: '/projects/', title: 'Export', steps: '' }), 'admin@example.com')).redirect, '/admin/guides/?e=steps');
+  await s.saveGuide(ctx, form({ action: 'save', page: '/projects/*', title: 'Export a list', steps: 'Press **Export**. | #export\nPick a format.', auto_open: '1' }), 'admin@example.com');
+  const g = (await s.guideFor(ctx, '/projects/12/?x=1')).json.guide;
+  assert.deepEqual(g, { page: '/projects/*', title: 'Export a list', steps: [{ text: 'Press **Export**.', target: '#export' }, { text: 'Pick a format.', target: '' }], auto: true, version: 1 });
+
+  for (const kind of ['auto', 'open', 'show', 'done', 'yes', 'yes', 'no']) assert.equal((await s.guideEvent(ctx, { page: '/projects/*', kind })).status, 200);
+  assert.equal((await s.guideEvent(ctx, { page: '/projects/*', kind: 'clicked' })).status, 422);
+  assert.equal((await s.guideEvent(ctx, { page: '/other/', kind: 'open' })).status, 404);
+  let d = await s.adminGuides(ctx, '/projects/*');
+  assert.equal(d.edit.page, '/projects/*');
+  assert.deepEqual(d.guides[0].counts, { open: 1, auto: 1, show: 1, done: 1, yes: 2, no: 1 });
+
+  // Same text: same version. Changed steps: the version goes up, so it opens by itself once more. Renames keep the counts.
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/*', title: 'Export a list', steps: 'Press **Export**. | #export\nPick a format.' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.version, 1);
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.auto, false);
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/:id/', title: 'Export a list', steps: 'Press **Export**.' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide, null);
+  assert.equal((await s.guideFor(ctx, '/projects/7/')).json.guide.version, 2);
+  assert.equal((await s.adminGuides(ctx)).guides[0].counts.yes, 2);
+
+  // Another organization's guides are its own.
+  const other = { ...ctx, scope: { orgId: 'org2' } };
+  assert.equal((await s.guideFor(other, '/projects/7/')).json.guide, null);
+  assert.equal((await s.adminGuides(other)).guides.length, 0);
+
+  // Busiest pages without a guide come from usage counts.
+  await s.countView(ctx, ana, '/billing/');
+  await s.countView(ctx, ana, '/projects/3/');
+  assert.deepEqual((await s.adminGuides(ctx)).next.map(n => n.path), ['/billing/']);
+
+  await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/' }), 'admin@example.com');
+  assert.equal((await s.adminGuides(ctx)).guides.length, 0);
+  assert.equal((await s.guideEvent(ctx, { page: '/projects/:id/', kind: 'open' })).status, 404);
+  assert.equal((await s.guideFor({ ...ctx, config: { ...ctx.config, FEEDBACK_GUIDES_ENABLED: 'false' } }, '/projects/')).json.guide, null);
+});

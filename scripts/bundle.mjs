@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const files = [
-  ['client/widget.html', 'html'], ['client/feedback.css', 'css'], ['client/feedback.js', 'js'],
+  ['client/widget.html', 'html'], ['client/feedback.css', 'css'], ['client/feedback.js', 'js'], ['client/guides.js', 'js'],
   ['server/feedback-core.js', 'js'], ['server/feedback-server.js', 'js'],
-  ['migrations/sqlite.sql', 'sql'], ['migrations/postgres.sql', 'sql'], ['migrations/upgrade-2.1.sql', 'sql'],
+  ['migrations/sqlite.sql', 'sql'], ['migrations/postgres.sql', 'sql'], ['migrations/upgrade-2.1.sql', 'sql'], ['migrations/upgrade-2.2.sql', 'sql'],
   ['examples/sqlite-adapter.js', 'js'], ['examples/postgres-adapter.js', 'js'],
   ['routine/feedback-cli.sh', 'bash'], ['routine/review-prompt.md', 'markdown'],
 ];

@@ -44,6 +44,7 @@ keep the behavior, limits and wording.
 25. Review links
 26. Element picker, trail and the board
 27. The standalone app
+28. Page guides
 
 ---
 
@@ -163,6 +164,7 @@ Switches default **off** or empty. Read them from env or the host's settings sto
 | `FEEDBACK_EMAIL_ENABLED` | off | The app emails the reporter on Fixed. Leave off when the review routine emails instead (never both). |
 | `FEEDBACK_ALERT_EMAILS` | empty | Comma-separated addresses that get one email per new report. Empty: no alerts. |
 | `FEEDBACK_STRIP_ENABLED` | on | The blue "tell us what works" line. The green "fixed" line shows regardless. |
+| `FEEDBACK_GUIDES_ENABLED` | on | Page guides behind the ? button (section 28). They show only on pages an admin wrote a guide for. `false` turns them off. |
 | `FEEDBACK_AUDIENCE` | `all` | `all` signed-in users; `admins` only; `allowlist` = `FEEDBACK_DOMAINS` plus `feedback_orgs`; `review` = admins plus people who opened the review link (section 25). |
 | `FEEDBACK_REVIEW_KEY` | secret | The key in the review link. Changing it ends every review session. Unset: the link does nothing. |
 | `FEEDBACK_REVIEW_DAYS` | `14` | How long a review link keeps the widget on for that browser. |
@@ -217,6 +219,10 @@ SELECTOR 300   ELEMENT_TEXT 80   TRAIL 20 x 200 chars   TAGS 8 x 24 chars   SEAR
 - `feedback_orgs`: optional workspace allowlist.
 - `roadmap_items`: admin-managed items reports link to.
 - `feedback_errors`: optional browser error log, when the host has none.
+- `feedback_guides` (2.2): one page guide per `scope` and `page`: `title`, `steps` (JSON
+  `[{text, target}]`), `auto_open`, `version`, `updated_by`, `updated_at`. `scope` is `''` or an
+  organization. `feedback_guide_events`: counts per `scope`, `page`, `kind` and `day`, with no person.
+  Upgrading a 2.1 database: run `migrations/upgrade-2.2.sql` (safe to run again).
 
 Multi-tenant hosts: put `org_id` on a foreign key to the workspace with `ON DELETE CASCADE`, so
 deleting a workspace deletes its reports; screenshot keys start with `feedback/<org>/` so the same
@@ -262,6 +268,8 @@ Paths are suggestions; keep the shapes. Every reporter POST needs a same-origin 
 | GET | `<base>/mine/`, `<base>/mine/<id>/` | | Your feedback; one report (owner only, 404 otherwise; opening sets `seen_at`) |
 | GET | `<base>/mine/<id>/shot`, `/after` | | image bytes (section 19 headers) |
 | GET | `<base>/review?k=<key>&back=<path>` | | `303` to `back`; sets the review cookie when the key matches; `end=1` clears it (section 25) |
+| GET | `<base>/guide?page=<path>` | | `200 {ok, guide}`: `{page, title, steps:[{text, target}], auto, version}` or `null` (section 28) |
+| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes` or `no` | `200 {ok}`; `422` unknown kind; `404` no such guide |
 
 **Use a fixed URL for send.** Do not post the form through a framework "server action" or RPC whose
 endpoint id changes on every deploy: a report written across a deploy fails and is lost.
@@ -278,6 +286,7 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/admin/feedback/feedback.csv` | CSV, newest first, max 5000 rows |
 | GET/POST | `/admin/roadmap/` | Items; `action=ship` calls `shipRoadmapItem()` |
 | GET/POST | `/admin/feedback/orgs/` | Optional audience list |
+| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page` |
 
 ### Review API (section 17)
 
@@ -515,7 +524,7 @@ Single-page apps: POST `<base>/view {path}` on route change instead. Shown on th
 
 `purgeRetention()`, daily:
 
-- Delete `feedback_views` rows older than 90 days.
+- Delete `feedback_views` rows older than 90 days, and `feedback_guide_events` rows older than 365.
 - For reports fixed or closed longer ago than `FEEDBACK_SHOT_RETENTION_DAYS` (default 180) with
   screenshots, delete both files; only when every delete worked, clear the keys and set
   `shots_purged_at`. A failed delete leaves the row for the next run. `0` keeps screenshots.
@@ -867,3 +876,49 @@ static assets, a 10-minute cron). Both create their tables on start (`migrations
   minutes, deletes each sandbox an hour after it was made, with its screenshots, emails and page
   counts. Pages send `noindex`.
 
+---
+
+## 28. Page guides
+
+Help for the page in front of you, from the same ? button. An admin writes a short guide for a page:
+a title and up to 12 numbered steps. On that page the ? opens a menu, **Help for this page** and
+**Send feedback**; on every other page it opens the feedback form as before, so nothing changes until
+the first guide is written.
+
+**Writing one** (`/admin/guides/`, `saveGuide()`). *Page* is a path without the query: an exact page
+(`/projects/`), a page shape with `:id` for any number or UUID, as in usage counts
+(`/projects/:id/`), or a prefix ending in `*` (`/settings/*`). An exact page wins, then the shape,
+then the longest `*` prefix (`pickGuide()`). *Steps* are one per line; ending a line with ` | ` and a
+CSS selector lets Show me mark that part of the page. A report's Element field (section 26) is a
+ready-made selector. `**words**` show in bold. *Open by itself* (on by default) opens the guide the
+first time a person visits the page. Changing the title or the steps raises `version`, so the guide
+opens by itself once more for people who saw the old one. Renaming a page keeps its counts.
+
+**The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
+`GET <base>/guide?page=<path>` (and again after each `pushState`, `replaceState` or back/forward, for
+single-page apps). The panel is a non-modal box above the button: the title, the numbered steps,
+**Show me**, and "Did this help? Yes / No". Show me walks the steps one at a time ("Step 2 of 5",
+Back, Next, Done): it adds `.fb-spot` to the step's element (a pulsing outline; no pulse under
+`prefers-reduced-motion`), scrolls it to the middle, and moves on when it is clicked or, for a field,
+changed. A selector that matches a hidden input marks its form's submit button. When the element is
+not on screen the panel says so and Next still works. Esc or ✕ closes it. Step text is set with
+`textContent`, so a guide cannot put markup on the page.
+
+**Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
+(pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per
+day with no person or address stored, and shown on the Guides page for the last 30 days: Opened,
+Show me, Finished and Helped (share of Yes). The page also lists the busiest pages from usage counts
+(section 15) that no guide covers, each with a link that starts a guide for it.
+
+**Scope and the embed.** Guides follow `ctx.scope.orgId` like reports (each demo sandbox has its own,
+seeded with one for the sample page). On other sites the embed calls `/embed/guide` and
+`/embed/guide/event` under the same allowlist as reports; the panel lives in the shadow root and the
+mark goes on the host page's element (`/embed-page.css` carries the `.fb-spot` rule). Paths are
+matched without the site, so one Heardback serving several sites shares guides by path.
+
+**Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
+`data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two
+endpoints to `guideFor()` and `guideEvent()`, and the admin page to `adminGuides()` and `saveGuide()`.
+Leave `data-fb-guide` out of the widget to skip guides entirely. Acceptance: a page with a guide opens
+it once by itself; the ? then shows the menu; Show me marks each step and moves on when it is used;
+a page without a guide opens the form straight from the ?; counts appear on the Guides page.
