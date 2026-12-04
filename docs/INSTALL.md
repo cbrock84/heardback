@@ -35,9 +35,12 @@ your page. Reporters give an email in the form so they hear back when it ships.
 2. Workers & Pages > heardback-injector > Settings > Domains & Routes > Add > Route:
    `www.example.com/*`, zone `example.com`.
 3. Optional: `EXCLUDE`, a regular expression of paths to skip, for example `^/(admin|checkout)`.
+4. In Heardback, add your site's origin (for example `https://www.example.com`) under Settings > Install.
 
 The injector only touches `text/html` GET responses, and adds your Heardback address to the page's
 Content-Security-Policy where the widget needs it. Code: `injector/worker.js`.
+A policy that uses `'strict-dynamic'` ignores host allowlists: add the snippet to your layout with
+your nonce instead of using the injector.
 
 ## Content-Security-Policy
 
