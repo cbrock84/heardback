@@ -2,5 +2,16 @@
   "name": "heardback-injector",
   "private": true,
   "type": "module",
-  "scripts": { "deploy": "wrangler deploy" }
+  "scripts": { "deploy": "wrangler deploy" },
+  "devDependencies": { "wrangler": "^4.40.0" },
+  "cloudflare": {
+    "bindings": {
+      "HEARDBACK_URL": {
+        "description": "The address of your Heardback app, for example `https://feedback.example.com`. The injector adds `HEARDBACK_URL/embed.js` to every HTML page. Add your site's origin under **Settings > Install** in Heardback so the widget can post."
+      },
+      "EXCLUDE": {
+        "description": "Optional. A regular expression of paths to leave alone, for example `^/(admin|checkout)`. Leave empty to cover every page."
+      }
+    }
+  }
 }
