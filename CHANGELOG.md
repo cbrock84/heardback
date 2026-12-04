@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-12-08)
 
-### Added
+### Added (install)
 - One-line install on any site: `<script src="https://<your heardback>/embed.js" async></script>`.
   The button runs in a shadow root, reports go to the app across origins (CORS, no cookies), and only
   sites listed under Settings > Install or `EMBED_ORIGINS` may send. Unsigned reporters give an email
@@ -14,8 +14,6 @@
   and signing examples.
 - First-run setup: `APP_SECRET` and `ADMIN_PASSWORD` are optional. The secret is generated and kept in
   the database; the first person to open `/setup` chooses the admin password.
-
-## 2.1.0 (2026-12-08)
 
 ### Added (standalone app)
 - `app/`: run Heardback as its own site with `npm start`: sign-in, reporter pages, board, list, detail,
