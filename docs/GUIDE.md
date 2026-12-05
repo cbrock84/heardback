@@ -897,7 +897,9 @@ ready-made selector. `**words**` show in bold. *Open by itself* (on by default) 
 first time a person visits the page. Saving a changed guide with **Show it again** ticked raises
 `version`, so it opens by itself once more for people who saw the old one; a typo fix leaves it off.
 Text after ` | ` that has spaces and none of `# . [ ] > : =` is treated as part of the step, not as a
-selector. Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
+selector. `| @export` is short for `[data-guide="export"]`: put `data-guide="export"` on the element in
+your app and the step survives redesigns (the editor shows it back as `@export`, and the element picker
+in reports prefers `data-guide` over test ids). Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
 `/settings/*` covers `/settings`). Renaming a page keeps its counts. Delete asks for a tick first.
 
 **The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
@@ -918,6 +920,14 @@ keyboard focus and is skipped while the page has a modal dialog open. Step text 
 Show me cannot mark parts inside an iframe, a shadow root or the page's own modal dialog: give those
 steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
 or an allowed docs site, can read them, so keep nothing private in a guide.
+
+**When a guide does not help.** Answering No, or pressing **This step is wrong** during Show me, opens
+the feedback form with the guide's title and step at the start of the comment, the step's part of the
+page picked, and the kind set (a question for No, a problem for a wrong step). The report is tagged
+`guide` and pinned to the guide (`feedback_guide_reports`: report id, guide page, step). The Guides page
+shows each guide's open pinned reports; after fixing the guide, **Tell them it's fixed** marks them fixed
+with a What changed note and sends each person the usual closure notice (section 7). Removing a guide
+removes its pins; renaming moves them.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
 (pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per

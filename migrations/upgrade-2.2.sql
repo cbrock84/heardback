@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens,
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)
 );
+
+CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide (a No vote or "This step is wrong")
+  feedback_id BIGINT NOT NULL PRIMARY KEY,         -- feedback.id
+  scope       TEXT NOT NULL DEFAULT '',
+  page        TEXT NOT NULL,                      -- the guide's page, so "Tell them it's fixed" finds them
+  step        INTEGER                             -- 1-12, or empty for the guide as a whole
+);

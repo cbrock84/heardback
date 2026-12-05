@@ -433,6 +433,7 @@ function flashFor(q) {
   if (q.get('unmerged')) return { kind: 'ok', text: 'Unmerged.' };
   if (q.get('linked')) return { kind: 'ok', text: 'Added to the roadmap.' };
   if (q.get('deleted')) return { kind: 'ok', text: 'Guide deleted.' };
+  if (q.get('told') != null) return { kind: 'ok', text: Number(q.get('told')) ? `Marked ${Number(q.get('told'))} report(s) fixed. Each person gets the usual fixed notice.` : 'No open reports to tell.' };
   if (q.get('synced') === '0') return { kind: 'warn', text: 'The guides file could not be loaded. See why under Guides file.' };
   if (q.get('synced')) return { kind: 'ok', text: 'Guides file loaded. See the result under Guides file.' };
   if (q.get('saved')) {

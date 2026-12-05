@@ -15,8 +15,11 @@
 const SEEN = 'hb-guide:', RESUME = 'hb-guide-at';
 const FIELD = 'input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), select, textarea';
 
-/** Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. */
-export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}) }) {
+/**
+ * Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. `report(preset)`
+ * opens the feedback form pinned to the guide: on a No answer, and on "This step is wrong".
+ */
+export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}), report = null }) {
   const none = { fab: () => false };
   const url = root?.dataset.fbGuide;
   const fab = root?.querySelector('[data-fb-fab]'), menu = root?.querySelector('[data-fb-menu]'), panel = root?.querySelector('[data-fb-guide-panel]');
@@ -25,7 +28,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   const $ = sel => panel.querySelector(sel);
   const title = $('[data-fb-guide-title]'), list = $('[data-fb-steps]'), count = $('[data-fb-step-count]'), missing = $('[data-fb-step-missing]');
   const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
-  const votes = [...panel.querySelectorAll('[data-fb-vote]')];
+  const votes = [...panel.querySelectorAll('[data-fb-vote]')], wrong = $('[data-fb-step-wrong]');
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set(), poll = null, voted = false, finished = false;
 
@@ -120,6 +123,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     back.hidden = false; back.disabled = at === 0;
     next.hidden = false; next.textContent = at === guide.steps.length - 1 ? 'Done' : 'Next';
     showBtn.hidden = true;
+    if (wrong) wrong.hidden = !report;
     const st = guide.steps[at], cur = at;
     missing.hidden = true;
     if (!st.target) return;
@@ -146,6 +150,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     unmark(); at = -1; finished = false; panel.classList.remove('fb-walking');
     for (const li of list.children) { li.classList.remove('fb-now', 'fb-done'); li.removeAttribute('aria-current'); }
     count.hidden = true; missing.hidden = true; back.hidden = true; next.hidden = true;
+    if (wrong) wrong.hidden = true;
     showBtn.hidden = !guide?.steps.some(st => st.target);
   }
   function show(kind) {
@@ -164,12 +169,23 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   showBtn.addEventListener('click', () => { send('show'); step(0); next.focus(); });
   back.addEventListener('click', () => { if (at > 0) step(at - 1); });
   next.addEventListener('click', () => { if (at >= guide.steps.length - 1) { finish(); hide(true); } else step(at + 1); });
+  // The guide's own report: the form opens with the guide and step attached, so a fix to the guide can be
+  // told to the person who asked (Tell them it's fixed on the Guides page).
+  const pin = kind => {
+    const n = at >= 0 ? at : -1, st = n >= 0 ? guide.steps[n] : null;
+    const preset = { kind, guide: guide.page, step: n >= 0 ? n + 1 : null, selector: st?.target || '',
+      text: `${guide.title}${n >= 0 ? `, step ${n + 1}` : ''}: ` };
+    hide(false);
+    report(preset);
+  };
+  wrong?.addEventListener('click', () => pin('problem'));
   for (const v of votes) v.addEventListener('click', () => {
     if (voted) return;
     voted = true;
     send(v.dataset.fbVote);
     for (const o of votes) o.setAttribute('aria-disabled', 'true');
     thanks.hidden = false;
+    if (v.dataset.fbVote === 'no' && report) pin('question');
   });
 
   // ---- Which guide, on this page ----

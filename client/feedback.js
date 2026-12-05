@@ -280,12 +280,27 @@ if (root) {
     picked.hidden = !element;
     pickedLabel.textContent = element ? `${element.selector}${element.text ? ` (“${element.text}”)` : ''}` : '';
   };
-  const open = () => {
+  let pinned = null; // { guide, step } when the form was opened from a page guide
+  const open = preset => {
     result.textContent = ''; result.className = 'fb-result';
-    element = null; showPicked();
+    element = null; pinned = null;
+    const box = form.querySelector('textarea');
+    if (preset?.guide) {
+      pinned = { guide: preset.guide, step: preset.step };
+      const radio = form.querySelector(`input[name=kind][value="${preset.kind}"]`);
+      if (radio) radio.checked = true;
+      if (!box.value.trim()) box.value = preset.text || '';
+      if (preset.selector) {
+        let node = null;
+        try { node = document.querySelector(preset.selector); } catch { /* not a valid selector */ }
+        element = { node, selector: preset.selector, tag: node ? node.tagName.toLowerCase() : '', text: node ? textOf(node) : '' };
+      }
+    }
+    showPicked();
     capture(); // runs before the dialog opens; the filter leaves the widget out either way
     dialog.showModal();
-    form.querySelector('textarea').focus();
+    box.focus();
+    box.setSelectionRange?.(box.value.length, box.value.length);
   };
 
   // Element picker: the dialog steps aside, the element under the pointer is outlined, and a click
@@ -327,7 +342,7 @@ if (root) {
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
   // The ? itself: the help menu on a page with a guide, the form everywhere else.
-  const guides = pageGuides({ root, credentials, headers: extraHeaders });
+  const guides = pageGuides({ root, credentials, headers: extraHeaders, report: preset => open(preset) });
   root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
@@ -347,6 +362,7 @@ if (root) {
       const b = element.rect && base ? box(element.rect) : null;
       data.set('element', JSON.stringify({ selector: element.selector, tag: element.tag, text: element.text, box: b, shot_w: b ? canvas.width : 0, shot_h: b ? canvas.height : 0 }));
     } else data.delete('element');
+    if (pinned) { data.set('guide', pinned.guide); if (pinned.step) data.set('guide_step', String(pinned.step)); }
     const own = form.querySelector('input[type=file]').files[0];
     if (!own) data.delete('image');
     data.delete('shot');
@@ -359,7 +375,7 @@ if (root) {
       if (!res.ok || !out.ok) throw new Error(out.error || 'That didn’t send. Try again in a minute.');
       result.textContent = out.message; result.className = 'fb-result ok';
       const mailed = mail?.value || '';
-      form.reset(); element = null; showPicked(); trail.length = 0;
+      form.reset(); element = null; pinned = null; showPicked(); trail.length = 0;
       if (mail) mail.value = mailed; // the next report goes to the same address
       setTimeout(() => dialog.close(), 1800);
     } catch (e) {

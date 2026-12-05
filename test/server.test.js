@@ -432,3 +432,23 @@ test('guides file: sync replaces file guides, keeps page-written ones, file wins
   globalThis.fetch = async () => new Response('## /c/ | C\n1. See.');
   try { assert.equal((await s.pullGuides(ctx, 'https://docs.example.com/g.md')).added, 1); } finally { globalThis.fetch = real; }
 });
+
+test('guide reports: a No from a guide is pinned to it, and Tell them it\'s fixed closes and notifies', async () => {
+  const form = o => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; };
+  await s.saveGuide(ctx, form({ action: 'save', page: '/pin/', title: 'Pin guide', steps: 'Press **Go**. | @go' }), 'admin@example.com');
+  const who = await v(ana);
+  const out = await s.takeReport(ctx, sendReq({ kind: 'question', comment: 'Pin guide, step 1: where is Go?', page: '/pin/', guide: '/pin/', guide_step: '1' }), who);
+  const loose = await s.takeReport(ctx, sendReq({ kind: 'question', comment: 'Not a guide', page: '/pin/', guide: '/nope/' }), who);
+  const r = await ctx.db.first('SELECT tags FROM feedback WHERE id = ?', [out.json.id]);
+  assert.equal(r.tags, 'guide');
+  assert.equal((await ctx.db.first('SELECT tags FROM feedback WHERE id = ?', [loose.json.id])).tags, null);
+  const g = (await s.adminGuides(ctx)).guides.find(x => x.page === '/pin/');
+  assert.deepEqual(g.reports.map(x => [x.id, x.step]), [[out.json.id, 1]]);
+  const told = await s.saveGuide(ctx, form({ action: 'tell', page: '/pin/' }), 'admin@example.com');
+  assert.match(told.redirect, /told=1/);
+  const after = await ctx.db.first('SELECT status, change_note, change_link FROM feedback WHERE id = ?', [out.json.id]);
+  assert.equal(after.status, 'fixed');
+  assert.match(after.change_note, /Pin guide/);
+  assert.equal(after.change_link, '/pin/');
+  assert.equal((await s.adminGuides(ctx)).guides.find(x => x.page === '/pin/').reports.length, 0);
+});

@@ -28,6 +28,13 @@
 - `client/guides.js`, `app/guides-sync.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
   `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), `FEEDBACK_GUIDES_URL`, section 28 of the guide.
 
+### Added (guides that learn)
+- `| @key` in a step means `[data-guide="key"]`, a key kept on the element for guides, and the element
+  picker prefers `data-guide`, so guides survive redesigns.
+- A No answer or "This step is wrong" opens the feedback form pinned to the guide and step. The Guides
+  page lists open pinned reports, and Tell them it's fixed closes them with the usual notice. New table
+  `feedback_guide_reports` (in `upgrade-2.2.sql`).
+
 ### Hardened after review
 - Guides file: headings parse in linear time (a long line could stall the server), Markdown that starts
   with `[` is no longer read as JSON, a file with no guides keeps the current ones, removed guides take

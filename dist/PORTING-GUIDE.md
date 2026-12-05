@@ -897,7 +897,9 @@ ready-made selector. `**words**` show in bold. *Open by itself* (on by default) 
 first time a person visits the page. Saving a changed guide with **Show it again** ticked raises
 `version`, so it opens by itself once more for people who saw the old one; a typo fix leaves it off.
 Text after ` | ` that has spaces and none of `# . [ ] > : =` is treated as part of the step, not as a
-selector. Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
+selector. `| @export` is short for `[data-guide="export"]`: put `data-guide="export"` on the element in
+your app and the step survives redesigns (the editor shows it back as `@export`, and the element picker
+in reports prefers `data-guide` over test ids). Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
 `/settings/*` covers `/settings`). Renaming a page keeps its counts. Delete asks for a tick first.
 
 **The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
@@ -918,6 +920,14 @@ keyboard focus and is skipped while the page has a modal dialog open. Step text 
 Show me cannot mark parts inside an iframe, a shadow root or the page's own modal dialog: give those
 steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
 or an allowed docs site, can read them, so keep nothing private in a guide.
+
+**When a guide does not help.** Answering No, or pressing **This step is wrong** during Show me, opens
+the feedback form with the guide's title and step at the start of the comment, the step's part of the
+page picked, and the kind set (a question for No, a problem for a wrong step). The report is tagged
+`guide` and pinned to the guide (`feedback_guide_reports`: report id, guide page, step). The Guides page
+shows each guide's open pinned reports; after fixing the guide, **Tell them it's fixed** marks them fixed
+with a What changed note and sends each person the usual closure notice (section 7). Removing a guide
+removes its pins; renaming moves them.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
 (pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per
@@ -1007,7 +1017,7 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 <ol class="fb-steps" data-fb-steps></ol>
 <p class="fb-step-count" role="status" data-fb-step-count hidden></p>
 <p class="hint" role="status" data-fb-step-missing hidden>That part isn’t showing yet. Open the tab or section it’s in and it will be marked, or press Next to skip it.</p>
-<footer><button type="button" class="btn" data-fb-show>Show me</button><button type="button" class="btn-small secondary" data-fb-back hidden>Back</button><button type="button" class="btn-small" data-fb-next hidden>Next</button></footer>
+<footer><button type="button" class="btn" data-fb-show>Show me</button><button type="button" class="btn-small secondary" data-fb-back hidden>Back</button><button type="button" class="btn-small" data-fb-next hidden>Next</button><button type="button" class="btn-small secondary fb-wrong" data-fb-step-wrong hidden>This step is wrong</button></footer>
 <p class="fb-vote" data-fb-vote-row>Did this help? <button type="button" class="btn-small secondary" data-fb-vote="yes">Yes</button> <button type="button" class="btn-small secondary" data-fb-vote="no">No</button> <span role="status" data-fb-thanks hidden>Thanks for telling us.</span></p>
 </section>
 <dialog class="fb-dialog" aria-labelledby="fb-title"><form method="dialog" class="fb-form" data-fb-form>
@@ -1208,7 +1218,8 @@ const errors = [];
 
 // ---- Stable selectors and the trail ----
 
-const TEST_ATTRS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
+// data-guide first: an attribute put there for guides (a step's "| @key") outlives any redesign.
+const TEST_ATTRS = ['data-guide', 'data-testid', 'data-test', 'data-cy', 'data-qa'];
 const unique = sel => { try { return document.querySelectorAll(sel).length === 1; } catch { return false; } };
 // Generated ids (long hex, many digits) change between builds, so they are not used.
 const stableId = id => id && id.length <= 60 && !/\d{4,}|^[a-f0-9-]{16,}$|^:r/i.test(id);
@@ -1446,12 +1457,27 @@ if (root) {
     picked.hidden = !element;
     pickedLabel.textContent = element ? `${element.selector}${element.text ? ` (“${element.text}”)` : ''}` : '';
   };
-  const open = () => {
+  let pinned = null; // { guide, step } when the form was opened from a page guide
+  const open = preset => {
     result.textContent = ''; result.className = 'fb-result';
-    element = null; showPicked();
+    element = null; pinned = null;
+    const box = form.querySelector('textarea');
+    if (preset?.guide) {
+      pinned = { guide: preset.guide, step: preset.step };
+      const radio = form.querySelector(`input[name=kind][value="${preset.kind}"]`);
+      if (radio) radio.checked = true;
+      if (!box.value.trim()) box.value = preset.text || '';
+      if (preset.selector) {
+        let node = null;
+        try { node = document.querySelector(preset.selector); } catch { /* not a valid selector */ }
+        element = { node, selector: preset.selector, tag: node ? node.tagName.toLowerCase() : '', text: node ? textOf(node) : '' };
+      }
+    }
+    showPicked();
     capture(); // runs before the dialog opens; the filter leaves the widget out either way
     dialog.showModal();
-    form.querySelector('textarea').focus();
+    box.focus();
+    box.setSelectionRange?.(box.value.length, box.value.length);
   };
 
   // Element picker: the dialog steps aside, the element under the pointer is outlined, and a click
@@ -1493,7 +1519,7 @@ if (root) {
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
   // The ? itself: the help menu on a page with a guide, the form everywhere else.
-  const guides = pageGuides({ root, credentials, headers: extraHeaders });
+  const guides = pageGuides({ root, credentials, headers: extraHeaders, report: preset => open(preset) });
   root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
@@ -1513,6 +1539,7 @@ if (root) {
       const b = element.rect && base ? box(element.rect) : null;
       data.set('element', JSON.stringify({ selector: element.selector, tag: element.tag, text: element.text, box: b, shot_w: b ? canvas.width : 0, shot_h: b ? canvas.height : 0 }));
     } else data.delete('element');
+    if (pinned) { data.set('guide', pinned.guide); if (pinned.step) data.set('guide_step', String(pinned.step)); }
     const own = form.querySelector('input[type=file]').files[0];
     if (!own) data.delete('image');
     data.delete('shot');
@@ -1525,7 +1552,7 @@ if (root) {
       if (!res.ok || !out.ok) throw new Error(out.error || 'That didn’t send. Try again in a minute.');
       result.textContent = out.message; result.className = 'fb-result ok';
       const mailed = mail?.value || '';
-      form.reset(); element = null; showPicked(); trail.length = 0;
+      form.reset(); element = null; pinned = null; showPicked(); trail.length = 0;
       if (mail) mail.value = mailed; // the next report goes to the same address
       setTimeout(() => dialog.close(), 1800);
     } catch (e) {
@@ -1571,8 +1598,11 @@ for (const sel of document.querySelectorAll('[data-fb-autosubmit]')) sel.addEven
 const SEEN = 'hb-guide:', RESUME = 'hb-guide-at';
 const FIELD = 'input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), select, textarea';
 
-/** Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. */
-export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}) }) {
+/**
+ * Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. `report(preset)`
+ * opens the feedback form pinned to the guide: on a No answer, and on "This step is wrong".
+ */
+export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}), report = null }) {
   const none = { fab: () => false };
   const url = root?.dataset.fbGuide;
   const fab = root?.querySelector('[data-fb-fab]'), menu = root?.querySelector('[data-fb-menu]'), panel = root?.querySelector('[data-fb-guide-panel]');
@@ -1581,7 +1611,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   const $ = sel => panel.querySelector(sel);
   const title = $('[data-fb-guide-title]'), list = $('[data-fb-steps]'), count = $('[data-fb-step-count]'), missing = $('[data-fb-step-missing]');
   const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
-  const votes = [...panel.querySelectorAll('[data-fb-vote]')];
+  const votes = [...panel.querySelectorAll('[data-fb-vote]')], wrong = $('[data-fb-step-wrong]');
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
   let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set(), poll = null, voted = false, finished = false;
 
@@ -1617,7 +1647,8 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   function fill() {
     title.textContent = guide.title;
     list.textContent = '';
-    for (const st of guide.steps) { const li = document.createElement('li'); rich(li, st.text); list.append(li); }
+    // Each step keeps its own number when a phone shows only the current one.
+    guide.steps.forEach((st, k) => { const li = document.createElement('li'); li.value = k + 1; rich(li, st.text); list.append(li); });
     showBtn.hidden = !guide.steps.some(st => st.target);
     voted = false;
     for (const v of votes) v.removeAttribute('aria-disabled');
@@ -1675,6 +1706,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     back.hidden = false; back.disabled = at === 0;
     next.hidden = false; next.textContent = at === guide.steps.length - 1 ? 'Done' : 'Next';
     showBtn.hidden = true;
+    if (wrong) wrong.hidden = !report;
     const st = guide.steps[at], cur = at;
     missing.hidden = true;
     if (!st.target) return;
@@ -1701,6 +1733,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     unmark(); at = -1; finished = false; panel.classList.remove('fb-walking');
     for (const li of list.children) { li.classList.remove('fb-now', 'fb-done'); li.removeAttribute('aria-current'); }
     count.hidden = true; missing.hidden = true; back.hidden = true; next.hidden = true;
+    if (wrong) wrong.hidden = true;
     showBtn.hidden = !guide?.steps.some(st => st.target);
   }
   function show(kind) {
@@ -1719,12 +1752,23 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   showBtn.addEventListener('click', () => { send('show'); step(0); next.focus(); });
   back.addEventListener('click', () => { if (at > 0) step(at - 1); });
   next.addEventListener('click', () => { if (at >= guide.steps.length - 1) { finish(); hide(true); } else step(at + 1); });
+  // The guide's own report: the form opens with the guide and step attached, so a fix to the guide can be
+  // told to the person who asked (Tell them it's fixed on the Guides page).
+  const pin = kind => {
+    const n = at >= 0 ? at : -1, st = n >= 0 ? guide.steps[n] : null;
+    const preset = { kind, guide: guide.page, step: n >= 0 ? n + 1 : null, selector: st?.target || '',
+      text: `${guide.title}${n >= 0 ? `, step ${n + 1}` : ''}: ` };
+    hide(false);
+    report(preset);
+  };
+  wrong?.addEventListener('click', () => pin('problem'));
   for (const v of votes) v.addEventListener('click', () => {
     if (voted) return;
     voted = true;
     send(v.dataset.fbVote);
     for (const o of votes) o.setAttribute('aria-disabled', 'true');
     thanks.hidden = false;
+    if (v.dataset.fbVote === 'no' && report) pin('question');
   });
 
   // ---- Which guide, on this page ----
@@ -1928,12 +1972,15 @@ export function cleanGuideSteps(raw) {
     else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
     // "Pick Yes | No in the box" is a sentence, not a selector: words with spaces and no # . [ > : stay text.
     if (/\s/.test(String(target).trim()) && !/[#.[\]>:=]/.test(target)) { text = `${text} | ${target}`; target = ''; }
+    // "@export" is short for [data-guide="export"]: a key the app keeps on that element for guides.
+    const key = String(target).trim().match(/^@([A-Za-z0-9_-]{1,80})$/);
+    if (key) target = `[data-guide="${key[1]}"]`;
     return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
   }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
 }
 
 /** Steps back to the one-per-line text the admin form edits. */
-export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target.replace(/^\[data-guide="([A-Za-z0-9_-]{1,80})"\]$/, '@$1')}` : st.text)).join('\n');
 
 /**
  * A guides file: the one place guides are written when they live with your docs. Either JSON
@@ -2306,6 +2353,13 @@ export async function takeReport(ctx, request, v, opts = {}) {
       await ctx.files.put(key, bytes, type);
       await ctx.db.run('UPDATE feedback SET shot_key = ? WHERE id = ?', [key, id]);
     } catch { note = ' The image could not be saved.'; }
+  }
+  // Sent from a guide (a No vote or "This step is wrong"): pinned to that guide, so it can be told when the guide is fixed.
+  const gp = cleanGuidePage(f.get('guide'));
+  if (gp && guidesOn(ctx) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), gp])) {
+    const n = Number(f.get('guide_step'));
+    await ctx.db.run('INSERT INTO feedback_guide_reports (feedback_id, scope, page, step) VALUES (?, ?, ?, ?)', [id, guideScope(ctx), gp, n >= 1 && n <= LIMITS.GUIDE_STEPS ? Math.floor(n) : null]);
+    await ctx.db.run("UPDATE feedback SET tags = 'guide' WHERE id = ? AND tags IS NULL", [id]);
   }
   later(ctx, alertAdmins(ctx, id));
   return { status: 200, json: { ok: true, id, message: `Thanks. Your feedback is #${id}.${note}` } };
@@ -2839,11 +2893,15 @@ export async function guideEvent(ctx, body) {
  */
 export async function adminGuides(ctx, editPage = '') {
   const since = daysAgo(30).slice(0, 10), sc = guideScope(ctx);
-  const [rows, events, visited] = await Promise.all([
+  const [rows, events, visited, open] = await Promise.all([
     ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? ORDER BY page LIMIT ${LIMITS.GUIDES}`, [sc]),
     ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
     ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
+    ctx.db.all(`SELECT r.page, r.step, f.id, f.kind, f.comment FROM feedback_guide_reports r JOIN feedback f ON f.id = r.feedback_id
+      WHERE r.scope = ? AND f.status IN ${OPEN_GUIDE_REPORT} AND f.duplicate_of IS NULL ORDER BY f.id LIMIT 500`, [sc]),
   ]);
+  const reports = {};
+  for (const x of open) (reports[x.page] ||= []).push({ id: Number(x.id), step: x.step == null ? null : Number(x.step), kind: x.kind, comment: String(x.comment).slice(0, 140) });
   const counts = {}, misses = {};
   for (const e of events) {
     const m = String(e.kind).match(/^miss(\d+)$/);
@@ -2851,7 +2909,7 @@ export async function adminGuides(ctx, editPage = '') {
     else if (Object.hasOwn(GUIDE_EVENTS, e.kind)) (counts[e.page] ||= zero())[e.kind] = Number(e.n);
   }
   const guides = rows.map(r => ({ ...guideOut(r), source: r.source || 'admin', updated_by: r.updated_by, updated_at: r.updated_at,
-    counts: counts[r.page] || zero(), broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
+    counts: counts[r.page] || zero(), reports: reports[r.page] || [], broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
   const want = cleanGuidePage(editPage);
   return {
     guides, edit: want ? guides.find(g => g.page === want) || null : null,
@@ -2859,9 +2917,35 @@ export async function adminGuides(ctx, editPage = '') {
   };
 }
 
-/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
+const OPEN_GUIDE_REPORT = "('new', 'known', 'planned')";
+
+/**
+ * "Tell them it's fixed": every open report sent from this guide is marked fixed with a What changed note
+ * and gets the usual closure notice (notifyFixed), so the people who said the guide did not help hear back.
+ */
+async function tellGuideFixed(ctx, page, adminEmail) {
+  const sc = guideScope(ctx);
+  const g = await ctx.db.first('SELECT title FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+  if (!g) return 0;
+  const ids = await ctx.db.all(`SELECT f.id FROM feedback_guide_reports r JOIN feedback f ON f.id = r.feedback_id
+    WHERE r.scope = ? AND r.page = ? AND f.status IN ${OPEN_GUIDE_REPORT} AND f.duplicate_of IS NULL LIMIT 200`, [sc, page]);
+  const link = /[*:]/.test(page) ? null : page;
+  for (const { id } of ids) {
+    await ctx.db.run(`UPDATE feedback SET status = 'fixed', change_kind = 'fix', change_note = ?, change_link = COALESCE(change_link, ?), updated_by = ?, updated_at = ? WHERE id = ?`,
+      [str(`We updated the help for this page ("${g.title}"). Open the ? button on the page to see it.`, LIMITS.CHANGE_NOTE || 2000), link, adminEmail, iso(), id]);
+    await notifyFixed(ctx, id);
+  }
+  return ids.length;
+}
+
+/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was), delete (action=delete; page) or tell (action=tell; page). */
 export async function saveGuide(ctx, f, adminEmail) {
   const sc = guideScope(ctx);
+  if (f.get('action') === 'tell') {
+    const page = cleanGuidePage(f.get('page'));
+    const n = page ? await tellGuideFixed(ctx, page, adminEmail) : 0;
+    return { status: 303, redirect: `/admin/guides/?told=${n}${page ? `&page=${encodeURIComponent(page)}` : ''}#guide` };
+  }
   const fromFile = async p => p && (await ctx.db.first('SELECT source FROM feedback_guides WHERE scope = ? AND page = ?', [sc, p]))?.source === 'file';
   if (f.get('action') === 'delete') {
     const page = cleanGuidePage(f.get('page'));
@@ -2870,6 +2954,7 @@ export async function saveGuide(ctx, f, adminEmail) {
     if (page) {
       await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+      await ctx.db.run('DELETE FROM feedback_guide_reports WHERE scope = ? AND page = ?', [sc, page]);
     }
     return { status: 303, redirect: '/admin/guides/?deleted=1' };
   }
@@ -2892,6 +2977,7 @@ export async function saveGuide(ctx, f, adminEmail) {
     if (was && was !== page) {
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+      await ctx.db.run('UPDATE feedback_guide_reports SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
     }
   } else {
     await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
@@ -2938,6 +3024,7 @@ export async function syncGuides(ctx, text, by = 'guides file') {
     if (r.source !== 'file' || inFile.has(page)) continue;
     await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
     await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+    await ctx.db.run('DELETE FROM feedback_guide_reports WHERE scope = ? AND page = ?', [sc, page]);
     removed++;
   }
   return { ok: true, added, updated, removed, kept, skipped };
@@ -3147,6 +3234,13 @@ CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens,
   PRIMARY KEY (scope, page, kind, day)
 );
 
+CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide (a No vote or "This step is wrong")
+  feedback_id INTEGER NOT NULL PRIMARY KEY,         -- feedback.id
+  scope       TEXT NOT NULL DEFAULT '',
+  page        TEXT NOT NULL,                      -- the guide's page, so "Tell them it's fixed" finds them
+  step        INTEGER                             -- 1-12, or empty for the guide as a whole
+);
+
 CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has no error log
   ref         TEXT PRIMARY KEY,                  -- "<page shape> <message>", <= 200
   message     TEXT NOT NULL,
@@ -3275,6 +3369,13 @@ CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens,
   PRIMARY KEY (scope, page, kind, day)
 );
 
+CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide (a No vote or "This step is wrong")
+  feedback_id BIGINT NOT NULL PRIMARY KEY,         -- feedback.id
+  scope       TEXT NOT NULL DEFAULT '',
+  page        TEXT NOT NULL,                      -- the guide's page, so "Tell them it's fixed" finds them
+  step        INTEGER                             -- 1-12, or empty for the guide as a whole
+);
+
 CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has no error log
   ref         TEXT PRIMARY KEY,                  -- "<page shape> <message>", <= 200
   message     TEXT NOT NULL,
@@ -3333,6 +3434,13 @@ CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens,
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide (a No vote or "This step is wrong")
+  feedback_id BIGINT NOT NULL PRIMARY KEY,         -- feedback.id
+  scope       TEXT NOT NULL DEFAULT '',
+  page        TEXT NOT NULL,                      -- the guide's page, so "Tell them it's fixed" finds them
+  step        INTEGER                             -- 1-12, or empty for the guide as a whole
 );
 ```
 

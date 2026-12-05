@@ -146,6 +146,13 @@ export async function takeReport(ctx, request, v, opts = {}) {
       await ctx.db.run('UPDATE feedback SET shot_key = ? WHERE id = ?', [key, id]);
     } catch { note = ' The image could not be saved.'; }
   }
+  // Sent from a guide (a No vote or "This step is wrong"): pinned to that guide, so it can be told when the guide is fixed.
+  const gp = cleanGuidePage(f.get('guide'));
+  if (gp && guidesOn(ctx) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), gp])) {
+    const n = Number(f.get('guide_step'));
+    await ctx.db.run('INSERT INTO feedback_guide_reports (feedback_id, scope, page, step) VALUES (?, ?, ?, ?)', [id, guideScope(ctx), gp, n >= 1 && n <= LIMITS.GUIDE_STEPS ? Math.floor(n) : null]);
+    await ctx.db.run("UPDATE feedback SET tags = 'guide' WHERE id = ? AND tags IS NULL", [id]);
+  }
   later(ctx, alertAdmins(ctx, id));
   return { status: 200, json: { ok: true, id, message: `Thanks. Your feedback is #${id}.${note}` } };
 }
@@ -678,11 +685,15 @@ export async function guideEvent(ctx, body) {
  */
 export async function adminGuides(ctx, editPage = '') {
   const since = daysAgo(30).slice(0, 10), sc = guideScope(ctx);
-  const [rows, events, visited] = await Promise.all([
+  const [rows, events, visited, open] = await Promise.all([
     ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? ORDER BY page LIMIT ${LIMITS.GUIDES}`, [sc]),
     ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
     ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
+    ctx.db.all(`SELECT r.page, r.step, f.id, f.kind, f.comment FROM feedback_guide_reports r JOIN feedback f ON f.id = r.feedback_id
+      WHERE r.scope = ? AND f.status IN ${OPEN_GUIDE_REPORT} AND f.duplicate_of IS NULL ORDER BY f.id LIMIT 500`, [sc]),
   ]);
+  const reports = {};
+  for (const x of open) (reports[x.page] ||= []).push({ id: Number(x.id), step: x.step == null ? null : Number(x.step), kind: x.kind, comment: String(x.comment).slice(0, 140) });
   const counts = {}, misses = {};
   for (const e of events) {
     const m = String(e.kind).match(/^miss(\d+)$/);
@@ -690,7 +701,7 @@ export async function adminGuides(ctx, editPage = '') {
     else if (Object.hasOwn(GUIDE_EVENTS, e.kind)) (counts[e.page] ||= zero())[e.kind] = Number(e.n);
   }
   const guides = rows.map(r => ({ ...guideOut(r), source: r.source || 'admin', updated_by: r.updated_by, updated_at: r.updated_at,
-    counts: counts[r.page] || zero(), broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
+    counts: counts[r.page] || zero(), reports: reports[r.page] || [], broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
   const want = cleanGuidePage(editPage);
   return {
     guides, edit: want ? guides.find(g => g.page === want) || null : null,
@@ -698,9 +709,35 @@ export async function adminGuides(ctx, editPage = '') {
   };
 }
 
-/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
+const OPEN_GUIDE_REPORT = "('new', 'known', 'planned')";
+
+/**
+ * "Tell them it's fixed": every open report sent from this guide is marked fixed with a What changed note
+ * and gets the usual closure notice (notifyFixed), so the people who said the guide did not help hear back.
+ */
+async function tellGuideFixed(ctx, page, adminEmail) {
+  const sc = guideScope(ctx);
+  const g = await ctx.db.first('SELECT title FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+  if (!g) return 0;
+  const ids = await ctx.db.all(`SELECT f.id FROM feedback_guide_reports r JOIN feedback f ON f.id = r.feedback_id
+    WHERE r.scope = ? AND r.page = ? AND f.status IN ${OPEN_GUIDE_REPORT} AND f.duplicate_of IS NULL LIMIT 200`, [sc, page]);
+  const link = /[*:]/.test(page) ? null : page;
+  for (const { id } of ids) {
+    await ctx.db.run(`UPDATE feedback SET status = 'fixed', change_kind = 'fix', change_note = ?, change_link = COALESCE(change_link, ?), updated_by = ?, updated_at = ? WHERE id = ?`,
+      [str(`We updated the help for this page ("${g.title}"). Open the ? button on the page to see it.`, LIMITS.CHANGE_NOTE || 2000), link, adminEmail, iso(), id]);
+    await notifyFixed(ctx, id);
+  }
+  return ids.length;
+}
+
+/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was), delete (action=delete; page) or tell (action=tell; page). */
 export async function saveGuide(ctx, f, adminEmail) {
   const sc = guideScope(ctx);
+  if (f.get('action') === 'tell') {
+    const page = cleanGuidePage(f.get('page'));
+    const n = page ? await tellGuideFixed(ctx, page, adminEmail) : 0;
+    return { status: 303, redirect: `/admin/guides/?told=${n}${page ? `&page=${encodeURIComponent(page)}` : ''}#guide` };
+  }
   const fromFile = async p => p && (await ctx.db.first('SELECT source FROM feedback_guides WHERE scope = ? AND page = ?', [sc, p]))?.source === 'file';
   if (f.get('action') === 'delete') {
     const page = cleanGuidePage(f.get('page'));
@@ -709,6 +746,7 @@ export async function saveGuide(ctx, f, adminEmail) {
     if (page) {
       await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+      await ctx.db.run('DELETE FROM feedback_guide_reports WHERE scope = ? AND page = ?', [sc, page]);
     }
     return { status: 303, redirect: '/admin/guides/?deleted=1' };
   }
@@ -731,6 +769,7 @@ export async function saveGuide(ctx, f, adminEmail) {
     if (was && was !== page) {
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+      await ctx.db.run('UPDATE feedback_guide_reports SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
     }
   } else {
     await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
@@ -777,6 +816,7 @@ export async function syncGuides(ctx, text, by = 'guides file') {
     if (r.source !== 'file' || inFile.has(page)) continue;
     await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
     await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+    await ctx.db.run('DELETE FROM feedback_guide_reports WHERE scope = ? AND page = ?', [sc, page]);
     removed++;
   }
   return { ok: true, added, updated, removed, kept, skipped };
