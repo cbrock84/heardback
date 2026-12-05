@@ -13,7 +13,7 @@ import { loadSettings, saveSettings, setSetting, palette, branded, LOGO_BYTES } 
 import { embedScript, embedCss, embedWidget, PICK_CSS, identityKey, originList, cors, hmacHex } from './embed.js';
 import { appSecret, adminSetup, claimAdmin, checkPassword } from './setup.js';
 import { guideSource, syncGuideSource, pushGuideFile } from './guides-sync.js';
-import { sniffImage, EXT, isStatus, isPriority, cleanTags, safeBack, snippet, KIND_SHORT } from '../server/feedback-core.js';
+import { sniffImage, EXT, isStatus, isPriority, cleanTags, safeBack, snippet, KIND_SHORT, cleanChangeLink } from '../server/feedback-core.js';
 
 const enc = new TextEncoder();
 const on = v => v === true || v === 'true' || v === '1';
@@ -332,6 +332,11 @@ export function createHandler(env) {
           return out({ status: 303, redirect: '/admin/roadmap/?saved=1' });
         }
         return view({ title: 'Roadmap', active: 'roadmap', body: A.roadmapAdminPage(await env.db.all('SELECT * FROM roadmap_items ORDER BY bucket, sort, id DESC LIMIT 200', []), { roadmapWrites: !demo }) });
+      }
+      if (path === '/admin/guides/record') {
+        // Same-site paths only: the recorder runs where the widget is, and this is never an open redirect.
+        const to = cleanChangeLink(String(url.searchParams.get('path') || '').trim().split('#')[0]);
+        return out({ status: 303, redirect: to ? `${to}#hb-record` : '/admin/guides/?e=page#guide' });
       }
       if (path === '/admin/guides/') {
         if (method === 'POST') {

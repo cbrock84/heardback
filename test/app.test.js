@@ -372,3 +372,19 @@ test('guides file: settings address, sync now, push by API, docs embed, alert on
     assert.equal((await (await push('{"guides":[]}')).json()).removed, 1);
   } finally { globalThis.fetch = real; }
 });
+
+test('guide recorder: Record opens the page, recorded steps come back into the editor', async () => {
+  const a = app();
+  await a.req('/signin', { method: 'POST', form: { email: 'boss@example.com', password: 'pw-admin' } });
+  assert.equal((await a.req('/admin/guides/record?path=%2Fprojects%2F')).headers.get('location'), '/projects/#hb-record');
+  assert.match((await a.req('/admin/guides/record?path=%2F%2Fevil.example')).headers.get('location'), /e=page/);
+  const page = await (await a.req('/admin/guides/?new=%2Fp%2F&steps=' + encodeURIComponent('Press **Go**. | #go\nFill in **Name**. | input[name="n"]'))).text();
+  assert.match(page, /Press \*\*Go\*\*\. \| #go\nFill in \*\*Name\*\*\. \| input\[name=&quot;n&quot;\]<\/textarea>/);
+  assert.match(page, /Recorded steps added/);
+  assert.match(page, /Record a guide/);
+  await a.req('/admin/guides/', { method: 'POST', form: { action: 'save', page: '/p/', title: 'P', steps: 'One | #one' } });
+  assert.match((await a.req('/admin/guides/', { method: 'POST', form: { action: 'save', page: '/p/', title: 'Again', steps: 'Two' } })).headers.get('location'), /e=taken/);
+  const edit = await (await a.req('/admin/guides/?page=%2Fp%2F&add=' + encodeURIComponent('Press **Two**. | #two'))).text();
+  assert.match(edit, /One \| #one\nPress \*\*Two\*\*\. \| #two<\/textarea>/);
+  assert.match(edit, /href="\/p\/#hb-point=%2Fp%2F"/);
+});

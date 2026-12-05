@@ -921,12 +921,23 @@ Show me cannot mark parts inside an iframe, a shadow root or the page's own moda
 steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
 or an allowed docs site, can read them, so keep nothing private in a guide.
 
+**Recording a guide** (`client/recorder.js`). **Record** on the Guides page opens the page with
+`#hb-record` on the address (`GET /admin/guides/record?path=`, same-site paths only). A bar at the top
+says "Recording a guide"; the admin does the task as normal, across pages if needed. Each click becomes
+"Press **Label**. | selector" and each changed field "Fill in **Label**. | selector", using the same
+stable selectors as the element picker (`data-guide` first). Stop opens the Guides page with the page
+and steps filled in (`?new=&steps=`) to edit and save. **Point at it** beside the steps of a guide
+opens its page with `#hb-point=<page>`; one click adds that step (`?page=&add=`). The draft stays in the
+browser (`sessionStorage`) until saved, and saving needs an admin sign-in. On another site with the
+install snippet, add `#hb-record` to the page's address there. Saving a new guide on a page that
+already has one is refused.
+
 **When a guide does not help.** Answering No, or pressing **This step is wrong** during Show me, opens
 the feedback form with the guide's title and step at the start of the comment, the step's part of the
 page picked, and the kind set (a question for No, a problem for a wrong step). The report is tagged
 `guide` and pinned to the guide (`feedback_guide_reports`: report id, guide page, step). The Guides page
 shows each guide's open pinned reports; after fixing the guide, **Tell them it's fixed** marks them fixed
-with a What changed note and sends each person the usual closure notice (section 7). Removing a guide
+with a What changed note and sends each person the usual closure notice (section 12). Removing a guide
 removes its pins; renaming moves them.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
@@ -985,16 +996,17 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 - Appendix B: `client/feedback.css`
 - Appendix C: `client/feedback.js`
 - Appendix D: `client/guides.js`
-- Appendix E: `server/feedback-core.js`
-- Appendix F: `server/feedback-server.js`
-- Appendix G: `migrations/sqlite.sql`
-- Appendix H: `migrations/postgres.sql`
-- Appendix I: `migrations/upgrade-2.1.sql`
-- Appendix J: `migrations/upgrade-2.2.sql`
-- Appendix K: `examples/sqlite-adapter.js`
-- Appendix L: `examples/postgres-adapter.js`
-- Appendix M: `routine/feedback-cli.sh`
-- Appendix N: `routine/review-prompt.md`
+- Appendix E: `client/recorder.js`
+- Appendix F: `server/feedback-core.js`
+- Appendix G: `server/feedback-server.js`
+- Appendix H: `migrations/sqlite.sql`
+- Appendix I: `migrations/postgres.sql`
+- Appendix J: `migrations/upgrade-2.1.sql`
+- Appendix K: `migrations/upgrade-2.2.sql`
+- Appendix L: `examples/sqlite-adapter.js`
+- Appendix M: `examples/postgres-adapter.js`
+- Appendix N: `routine/feedback-cli.sh`
+- Appendix O: `routine/review-prompt.md`
 
 ---
 
@@ -1116,6 +1128,9 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 .fb-steps li { padding: 2px 6px; border-radius: var(--r-sm); }
 .fb-steps li.fb-now { background: var(--tint); color: var(--tint-ink); font-weight: 600; }
 .fb-steps li.fb-done { color: var(--muted); }
+.fb-rec { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 63; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); padding: 8px 10px 8px 14px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font-size: .875rem; }
+.fb-rec span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; background: #dc2626; vertical-align: middle; }
+@media print { .fb-rec { display: none !important; } }
 .fb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .fb-step-count { margin: 0; color: var(--muted); font-size: .8125rem; }
 .fb-vote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .8125rem; }
@@ -1188,6 +1203,7 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 // Page guides (the ? menu, Help for this page, Show me) are in guides.js, next to this file.
 
 import { pageGuides } from './guides.js';
+import { guideRecorder } from './recorder.js';
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -1220,11 +1236,13 @@ const errors = [];
 
 // data-guide first: an attribute put there for guides (a step's "| @key") outlives any redesign.
 const TEST_ATTRS = ['data-guide', 'data-testid', 'data-test', 'data-cy', 'data-qa'];
+// Inside quotes only " and \ need escaping, so selectors stay readable: [aria-label="Open Billing export"].
+const attr = v => String(v).replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ');
 const unique = sel => { try { return document.querySelectorAll(sel).length === 1; } catch { return false; } };
 // Generated ids (long hex, many digits) change between builds, so they are not used.
 const stableId = id => id && id.length <= 60 && !/\d{4,}|^[a-f0-9-]{16,}$|^:r/i.test(id);
 function anchorOf(el) {
-  for (const a of TEST_ATTRS) { const v = el.getAttribute(a); if (v) return `[${a}="${CSS.escape(v)}"]`; }
+  for (const a of TEST_ATTRS) { const v = el.getAttribute(a); if (v) return `[${a}="${attr(v)}"]`; }
   return stableId(el.id) ? `#${CSS.escape(el.id)}` : null;
 }
 /** The most stable unique selector: test id, then id, then a labelled attribute, then a short path from the nearest anchor. */
@@ -1234,7 +1252,7 @@ function stableSelector(el) {
   const tag = el.tagName.toLowerCase();
   for (const a of ['aria-label', 'name', 'title', 'alt', 'placeholder']) {
     const v = el.getAttribute(a);
-    if (v && v.length <= 80) { const sel = `${tag}[${a}="${CSS.escape(v)}"]`; if (unique(sel)) return sel; }
+    if (v && v.length <= 80) { const sel = `${tag}[${a}="${attr(v)}"]`; if (unique(sel)) return sel; }
   }
   const parts = [];
   for (let n = el; n && n.nodeType === 1 && n !== document.documentElement && parts.length < 6; n = n.parentElement) {
@@ -1520,6 +1538,8 @@ if (root) {
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
   // The ? itself: the help menu on a page with a guide, the form everywhere else.
   const guides = pageGuides({ root, credentials, headers: extraHeaders, report: preset => open(preset) });
+  // #hb-record on the address: an admin writes a guide by doing the task (client/recorder.js).
+  guideRecorder({ root, selectorOf: stableSelector, textOf, ours });
   root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
@@ -1827,7 +1847,104 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
 
 ---
 
-## Appendix E: `server/feedback-core.js`
+## Appendix E: `client/recorder.js`
+
+```js
+// Heardback guide recorder: write a guide by doing the task once.
+//
+// An admin opens a page with #hb-record on the address (the Guides page has a Record button). A small
+// bar shows "Recording a guide"; each click on the page becomes a step, "Press **Export**. | selector",
+// and a changed field becomes "Fill in **Name**. | selector". Clicks still work as normal, so the admin
+// can move through pages; the draft is kept in sessionStorage until Stop. Stop opens the Guides page
+// with the page and steps filled in, for the admin to edit and save. Nothing is sent or stored on the
+// server until that save, which needs an admin sign-in.
+//
+// #hb-point records one click and adds it as a step to the guide being edited ("Point at it").
+// Imported by feedback.js, which passes its own selector and label helpers.
+
+const KEY = 'hb-recording';
+const MAX = 12;
+
+/** Starts recording when the address asks for it, or carries on a recording from an earlier page. */
+export function guideRecorder({ root, selectorOf, textOf, ours }) {
+  if (!root) return;
+  const ask = location.hash.match(/^#hb-(record|point)(?:=(.*))?$/);
+  let rec = null;
+  try { rec = JSON.parse(sessionStorage.getItem(KEY) || 'null'); } catch { /* none */ }
+  if (ask) {
+    rec = { mode: ask[1], page: location.pathname, edit: ask[2] ? decodeURIComponent(ask[2]) : '', steps: [] };
+    history.replaceState(history.state, '', location.pathname + location.search);
+  }
+  if (!rec) return;
+  const save = () => { try { sessionStorage.setItem(KEY, JSON.stringify(rec)); } catch { /* private mode */ } };
+  save();
+
+  const admin = root.dataset.fbGuidesAdmin || new URL('/admin/guides/', new URL(root.dataset.fbSend || '/', location.href)).href;
+  const bar = document.createElement('div');
+  bar.className = 'fb-rec';
+  bar.setAttribute('role', 'status');
+  const label = document.createElement('span');
+  const stop = document.createElement('button'), cancel = document.createElement('button');
+  stop.type = cancel.type = 'button';
+  stop.className = 'btn-small'; cancel.className = 'btn-small secondary';
+  cancel.textContent = 'Cancel';
+  bar.append(label, stop, cancel);
+  root.append(bar);
+  const show = () => {
+    label.textContent = rec.mode === 'point' ? 'Click the part of the page this step is about.' : `Recording a guide: ${rec.steps.length} step${rec.steps.length === 1 ? '' : 's'}. Do the task as normal.`;
+    stop.textContent = rec.mode === 'point' ? 'Back to the guide' : 'Stop and edit';
+  };
+  show();
+
+  const words = s => String(s || '').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  const isField = el => el.matches('input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), select, textarea');
+  const fieldName = el => words(el.labels?.[0]?.textContent || el.getAttribute('aria-label') || el.placeholder || el.name);
+  function add(text, target) {
+    const last = rec.steps[rec.steps.length - 1];
+    if (last && last.target === target) return; // the same part twice in a row is one step
+    if (rec.steps.length >= MAX) return;
+    rec.steps.push({ text, target });
+    save(); show();
+    if (rec.mode === 'point') finish();
+  }
+  const clicked = e => {
+    const el = e.composedPath().find(n => n instanceof Element);
+    if (!el || ours(el)) return;
+    const target = el.closest('a, button, [role=button], [role=tab], [role=menuitem], label, summary, input, select, textarea, [data-guide], [data-testid]') || el;
+    if (isField(target)) return; // a field becomes a step when it is changed
+    const name = words(textOf(target) || target.getAttribute('title') || target.getAttribute('aria-label'));
+    add(name ? `Press **${name}**.` : 'Press here.', selectorOf(target));
+  };
+  const changed = e => {
+    const el = e.composedPath().find(n => n instanceof Element);
+    if (!el || ours(el) || !isField(el)) return;
+    const name = fieldName(el);
+    add(el.matches('select') ? `Pick ${name ? `**${name}**` : 'an option'}.` : `Fill in ${name ? `**${name}**` : 'this field'}.`, selectorOf(el));
+  };
+  addEventListener('click', clicked, true);
+  addEventListener('change', changed, true);
+
+  function finish() {
+    sessionStorage.removeItem(KEY);
+    const lines = rec.steps.map(st => `${st.text} | ${st.target}`).join('\n');
+    const u = new URL(admin);
+    if (rec.mode === 'point' && rec.edit) { u.searchParams.set('page', rec.edit); u.searchParams.set('add', lines); }
+    else { u.searchParams.set('new', rec.page); if (lines) u.searchParams.set('steps', lines); }
+    u.hash = 'guide';
+    location.assign(u.href);
+  }
+  stop.addEventListener('click', finish);
+  cancel.addEventListener('click', () => {
+    sessionStorage.removeItem(KEY);
+    removeEventListener('click', clicked, true); removeEventListener('change', changed, true);
+    bar.remove();
+  });
+}
+```
+
+---
+
+## Appendix F: `server/feedback-core.js`
 
 ````js
 // feedback-core.js: the pure half of the kit. No I/O, no framework, no globals beyond the
@@ -2203,7 +2320,7 @@ export function timingSafeEqual(a, b) {
 
 ---
 
-## Appendix F: `server/feedback-server.js`
+## Appendix G: `server/feedback-server.js`
 
 ```js
 // feedback-server.js: framework-neutral reference implementation. Port it to the host's
@@ -2966,6 +3083,7 @@ export async function saveGuide(ctx, f, adminEmail) {
   if (await fromFile(was || page) || (page !== was && await fromFile(page))) return back('file');
   const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
   if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
+  if (!was && old) return back('taken'); // a new guide never overwrites one already on that page
   if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
   const json = JSON.stringify(steps);
   // "Show it again" raises the version, so the guide opens by itself once more for people who saw the old one.
@@ -3122,7 +3240,7 @@ export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS, GUIDE_EVENTS };
 
 ---
 
-## Appendix G: `migrations/sqlite.sql`
+## Appendix H: `migrations/sqlite.sql`
 
 ```sql
 -- Heardback schema, SQLite. One migration; split as you like. Timestamps are ISO-8601 UTC text
@@ -3257,7 +3375,7 @@ CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has 
 
 ---
 
-## Appendix H: `migrations/postgres.sql`
+## Appendix I: `migrations/postgres.sql`
 
 ```sql
 -- Heardback schema, Postgres. One migration; split as you like. The reference server writes ISO-8601 UTC strings;
@@ -3392,7 +3510,7 @@ CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has 
 
 ---
 
-## Appendix I: `migrations/upgrade-2.1.sql`
+## Appendix J: `migrations/upgrade-2.1.sql`
 
 ```sql
 -- Upgrade a 2.0 database to 2.1. Runs unchanged on SQLite and Postgres (on Postgres, BIGINT
@@ -3408,7 +3526,7 @@ CREATE INDEX IF NOT EXISTS feedback_dup ON feedback (duplicate_of);
 
 ---
 
-## Appendix J: `migrations/upgrade-2.2.sql`
+## Appendix K: `migrations/upgrade-2.2.sql`
 
 ```sql
 -- Upgrade a 2.1 database to 2.2: page guides. Runs unchanged on SQLite, D1 and Postgres, and is safe to
@@ -3446,7 +3564,7 @@ CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide
 
 ---
 
-## Appendix K: `examples/sqlite-adapter.js`
+## Appendix L: `examples/sqlite-adapter.js`
 
 ```js
 // A db adapter over Node's built-in SQLite (node:sqlite, Node 22.5+). Also used by the tests.
@@ -3480,7 +3598,7 @@ export function memoryFiles() {
 
 ---
 
-## Appendix L: `examples/postgres-adapter.js`
+## Appendix M: `examples/postgres-adapter.js`
 
 ```js
 // A db adapter for Postgres. `client` is anything with query(text, params) -> { rows, rowCount }:
@@ -3498,7 +3616,7 @@ export function postgresDb(client) {
 
 ---
 
-## Appendix M: `routine/feedback-cli.sh`
+## Appendix N: `routine/feedback-cli.sh`
 
 ```bash
 #!/usr/bin/env bash
@@ -3541,7 +3659,7 @@ esac
 
 ---
 
-## Appendix N: `routine/review-prompt.md`
+## Appendix O: `routine/review-prompt.md`
 
 ````markdown
 # Review routine prompt

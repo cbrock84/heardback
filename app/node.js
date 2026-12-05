@@ -41,7 +41,7 @@ const files = {
 const email = webhookEmail(env);
 
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const ASSETS = { 'feedback.js': 'client/feedback.js', 'guides.js': 'client/guides.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'admin.css': 'app/public/admin.css', 'admin.js': 'app/public/admin.js', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
+const ASSETS = { 'feedback.js': 'client/feedback.js', 'guides.js': 'client/guides.js', 'recorder.js': 'client/recorder.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'admin.css': 'app/public/admin.css', 'admin.js': 'app/public/admin.js', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
 const asset = async name => (ASSETS[name] ? { body: await readFile(join(ROOT, ASSETS[name])), type: TYPES[name.split('.').pop()] } : null);
 
 const config = appConfig(env);

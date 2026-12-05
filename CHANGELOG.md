@@ -35,6 +35,13 @@
   page lists open pinned reports, and Tell them it's fixed closes them with the usual notice. New table
   `feedback_guide_reports` (in `upgrade-2.2.sql`).
 
+### Added (record a guide)
+- Record on the Guides page: do the task once and each click or filled field becomes a step with its
+  selector; Stop brings the draft back to edit and save. Point at it adds one step from the live page.
+  `client/recorder.js`, served next to `guides.js`.
+- Selectors from the picker and the recorder keep attribute values readable (`[aria-label="Open Billing export"]`).
+- Saving a new guide on a page that already has one is refused instead of replacing it.
+
 ### Hardened after review
 - Guides file: headings parse in linear time (a long line could stall the server), Markdown that starts
   with `[` is no longer read as JSON, a file with no guides keeps the current ones, removed guides take

@@ -45,7 +45,7 @@ async function migrate(D) {
 
 const widgetTemplate = widgetHtml.split('<!-- Strip:')[0].replace(/<!--[\s\S]*?-->\s*/, '');
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const NAMES = new Set(['feedback.js', 'guides.js', 'feedback.css', 'app.css', 'admin.css', 'admin.js', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
+const NAMES = new Set(['feedback.js', 'guides.js', 'recorder.js', 'feedback.css', 'app.css', 'admin.css', 'admin.js', 'html-to-image.js', 'html-to-image.LICENSE.txt']);
 
 /** A handler per request (cheap), so background work attaches to that request's waitUntil. */
 function handlerFor(env, origin, waitUntil) {
