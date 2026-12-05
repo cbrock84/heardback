@@ -90,7 +90,10 @@ export function createHandler(env) {
     const signed = EMAIL.test(user) && sig && timingEq(sig, await hmacHex(await identityKey(secret), user)) ? user.toLowerCase() : null;
     const kitCtx = async () => branded({ db: env.db, files: env.files, background: env.background, auth: { viewer: async () => null, firstNameFor: async () => '' }, email: env.email, config: cfg, scope: null }, brand, origin);
 
-    if (path === '/embed/guide' && method === 'GET') { const p = new URL(req.url).searchParams; return json(200, (await s.guideFor(await kitCtx(), p.get('page'), { exact: p.get('exact') === '1' })).json); }
+    if (path === '/embed/guide' && method === 'GET') {
+      if (await limited(env.db, `guide:${ip}`, 1200, 600)) return json(429, { ok: false, error: 'Too many requests. Try again in a few minutes.' });
+      const p = new URL(req.url).searchParams; return json(200, (await s.guideFor(await kitCtx(), p.get('page'), { exact: p.get('exact') === '1' })).json);
+    }
     if (path === '/embed/status' && method === 'GET') {
       if (!signed) return json(200, { ok: true, fixed: [] });
       const rows = await env.db.all("SELECT id, change_note FROM feedback WHERE email = ? AND status = 'fixed' AND notified_at IS NOT NULL AND seen_at IS NULL ORDER BY id LIMIT 5", [signed]);
@@ -116,7 +119,7 @@ export function createHandler(env) {
     }
     if (path === '/embed/guide/event') {
       const b = await req.json().catch(() => null), r = await s.guideEvent(await kitCtx(), b);
-      if (r.count === 3 && /^miss/.test(b.kind) && brand.webhook_url) env.background(postGuideAlert(brand.webhook_url, b, origin).catch(() => {}));
+      if (r.count === 3 && /^miss/.test(b.kind) && brand.webhook_url) env.background(postGuideAlert(brand.webhook_url, r.page, b.kind, origin).catch(() => {}));
       return json(r.status, r.json);
     }
     if (path === '/embed/error') {
@@ -249,6 +252,7 @@ export function createHandler(env) {
       if (demo) return respond({ status: 403, json: { ok: false, error: 'Turned off in the demo.' } });
       if (method === 'GET') return respond({ status: 200, json: { ok: true, guides: (await s.adminGuides(ctx)).guides.map(({ page, title, steps, auto, version, source, broken }) => ({ page, title, steps, auto, version, source, broken })) } });
       if (method !== 'PUT' && method !== 'POST') return respond({ status: 405, json: { ok: false } });
+      if (Number(req.headers.get('content-length') || 0) > 256 * 1024) return respond({ status: 413, json: { ok: false, error: 'The guides file is larger than 256 KB.' } });
       const body = await req.text();
       if (body.length > 256 * 1024) return respond({ status: 413, json: { ok: false, error: 'The guides file is larger than 256 KB.' } });
       const r = await pushGuideFile(ctx, env.db, body);
@@ -279,7 +283,7 @@ export function createHandler(env) {
       if (path === '/feedback/guide' && method === 'GET') return out(await s.guideFor(ctx, url.searchParams.get('page'), { exact: url.searchParams.get('exact') === '1' }));
       if (path === '/feedback/guide/event' && method === 'POST') {
         const b = await req.json().catch(() => null), r = await s.guideEvent(ctx, b);
-        if (r.count === 3 && /^miss/.test(b.kind) && brand.webhook_url && !demo) env.background(postGuideAlert(brand.webhook_url, b, origin).catch(() => {}));
+        if (r.count === 3 && /^miss/.test(b.kind) && brand.webhook_url && !demo) env.background(postGuideAlert(brand.webhook_url, r.page, b.kind, origin).catch(() => {}));
         return out(r);
       }
       if (path === '/feedback/hide' && method === 'POST') return out(await s.hideStrip(ctx, req, v));
@@ -335,13 +339,13 @@ export function createHandler(env) {
           if (b.get('action') === 'source' && !demo) {
             const raw = String(b.get('guides_url') || '').trim();
             let ok = !raw;
-            try { ok = ok || new URL(raw).protocol === 'https:'; } catch { /* not a URL */ }
+            try { ok = ok || (new URL(raw).protocol === 'https:' && raw.length <= 500); } catch { /* not a URL */ }
             if (!ok) return out({ status: 303, redirect: '/admin/guides/?e=url#source' });
-            await setSetting(env.db, 'global', 'guides_url', raw.slice(0, 500));
-            if (raw) await syncGuideSource(ctx, env.db, cfg, admin);
-            return out({ status: 303, redirect: '/admin/guides/?synced=1#source' });
+            await setSetting(env.db, 'global', 'guides_url', raw);
+            const r = raw ? await syncGuideSource(ctx, env.db, cfg, admin) : null;
+            return out({ status: 303, redirect: `/admin/guides/?synced=${!r || r.ok ? 1 : 0}#source` });
           }
-          if (b.get('action') === 'sync' && !demo) { await syncGuideSource(ctx, env.db, cfg, admin); return out({ status: 303, redirect: '/admin/guides/?synced=1#source' }); }
+          if (b.get('action') === 'sync' && !demo) { const r = await syncGuideSource(ctx, env.db, cfg, admin); return out({ status: 303, redirect: `/admin/guides/?synced=${!r || r.ok ? 1 : 0}#source` }); }
           return out(await s.saveGuide(ctx, b, admin));
         }
         return view({ title: 'Guides', active: 'guides', body: A.guidesPage(await s.adminGuides(ctx, q.get('page') || ''), { query: q, on: s.guidesOn(ctx), source: demo ? null : await guideSource(env.db, cfg), origin }) });
@@ -429,7 +433,8 @@ function flashFor(q) {
   if (q.get('unmerged')) return { kind: 'ok', text: 'Unmerged.' };
   if (q.get('linked')) return { kind: 'ok', text: 'Added to the roadmap.' };
   if (q.get('deleted')) return { kind: 'ok', text: 'Guide deleted.' };
-  if (q.get('synced')) return { kind: 'ok', text: 'Guides file saved. See the result under Guides file.' };
+  if (q.get('synced') === '0') return { kind: 'warn', text: 'The guides file could not be loaded. See why under Guides file.' };
+  if (q.get('synced')) return { kind: 'ok', text: 'Guides file loaded. See the result under Guides file.' };
   if (q.get('saved')) {
     const n = q.get('notice');
     return { kind: 'ok', text: `Saved.${n === 'emailed' ? ' The reporter was emailed.' : n === 'email failed' ? ' The email to the reporter failed; it will be retried.' : n === s.SHOWN ? ' The reporter will see it in the app.' : ''}` };
@@ -499,11 +504,12 @@ const sampleReport = email => ({
 });
 
 /** A guide step that Show me could not find 3 times today: one webhook post, so a redesign that broke a guide gets noticed. */
-async function postGuideAlert(hookUrl, b, origin) {
-  const step = Number(String(b.kind).slice(4)), link = `${origin}/admin/guides/?page=${encodeURIComponent(b.page)}#guide`;
+async function postGuideAlert(hookUrl, page, kind, origin) {
+  // `page` is the cleaned, stored guide page (never the raw request), so nothing a visitor sends reaches the team chat.
+  const step = Number(String(kind).slice(4)), link = `${origin}/admin/guides/?page=${encodeURIComponent(page)}#guide`;
   await fetch(hookUrl, {
     method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000), redirect: 'manual',
-    body: JSON.stringify({ text: `Guide ${b.page}: step ${step} could not find its part of the page 3 times today. Check its selector.\n${link}`, guide: b.page, step, url: link }),
+    body: JSON.stringify({ text: `Guide ${page}: step ${step} could not find its part of the page 3 times today. Check its selector.\n${link}`, guide: page, step, url: link }),
   });
 }
 

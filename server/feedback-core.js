@@ -138,6 +138,8 @@ export function cleanGuideSteps(raw) {
     let text = '', target = '';
     if (x && typeof x === 'object') ({ text = '', target = '' } = x);
     else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
+    // "Pick Yes | No in the box" is a sentence, not a selector: words with spaces and no # . [ > : stay text.
+    if (/\s/.test(String(target).trim()) && !/[#.[\]>:=]/.test(target)) { text = `${text} | ${target}`; target = ''; }
     return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
   }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
 }
@@ -154,16 +156,24 @@ export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${s
  */
 export function parseGuideFile(text) {
   const raw = String(text ?? '').replace(/^\uFEFF/, '');
-  let list = [];
+  let list = null, json = false;
   if (/^\s*[[{]/.test(raw)) {
-    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; } catch { return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
-  } else {
+    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; json = true; }
+    catch { if (/^\s*\{/.test(raw)) return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
+  }
+  if (!list) {
+    list = [];
     let cur = null, fence = false;
     for (const line of raw.split(/\r?\n/)) {
+      if (line.length > 1000) continue;
       if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
       if (fence) continue;
-      const h = line.match(/^#{1,6}\s+(\/\S*)\s*(?:\|\s*(.+?))?\s*#*\s*$/);
-      if (h) { cur = { page: h[1], title: (h[2] || '').trim(), steps: [], auto: true }; list.push(cur); continue; }
+      const h = line.match(/^#{1,6}\s+(\/\S*)(.*)$/);
+      if (h) {
+        const rest = h[2].replace(/#+\s*$/, '').trim();
+        cur = { page: h[1], title: rest.startsWith('|') ? rest.slice(1).trim() : '', steps: [], auto: true };
+        list.push(cur); continue;
+      }
       if (/^#{1,6}\s/.test(line)) { cur = null; continue; }
       if (!cur) continue;
       const a = line.match(/^\s*auto:\s*(yes|no|true|false|on|off)\s*$/i);
@@ -175,21 +185,24 @@ export function parseGuideFile(text) {
   const out = new Map();
   let skipped = 0;
   for (const g of list) {
-    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(g?.steps);
+    const okSteps = Array.isArray(g?.steps) || typeof g?.steps === 'string';
+    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = okSteps ? cleanGuideSteps(g.steps) : [];
     if (!page || !title || !steps.length || out.has(page) || out.size >= LIMITS.GUIDES) { skipped++; continue; }
-    out.set(page, { page, title, steps, auto: g.auto !== false && g.auto !== 0 && g.auto !== 'no' });
+    out.set(page, { page, title, steps, auto: !/^(false|0|no|off)$/i.test(String(g.auto ?? true)) });
   }
-  return { guides: [...out.values()], skipped };
+  return { guides: [...out.values()], skipped, emptyOk: json && !list.length };
 }
 
 /** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
 export function pickGuide(guides, path) {
-  const p = String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/';
-  const shape = viewShape(p);
+  const slash = x => (x.endsWith('/') ? x : x + '/');
+  const p = slash(String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/');
+  const shape = slash(viewShape(p.length > 1 ? p.slice(0, -1) : p));
   let best = null;
   for (const g of guides || []) {
-    if (g.page === p) return g;
-    if (g.page === shape) best = best && !best.page.endsWith('*') ? best : g;
+    const gp = g.page.endsWith('*') ? g.page : slash(g.page);
+    if (gp === p) return g;
+    if (gp === shape) best = best && !best.page.endsWith('*') ? best : g;
     else if (g.page.endsWith('*') && (p.startsWith(g.page.slice(0, -1)) || shape.startsWith(g.page.slice(0, -1)))
       && (!best || (best.page.endsWith('*') && g.page.length > best.page.length))) best = g;
   }

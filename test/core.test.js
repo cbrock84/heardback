@@ -192,3 +192,22 @@ auto: no
   assert.match(c.parseGuideFile('{ nope').error, /JSON/);
   assert.ok(c.isGuideEvent('miss12') && !c.isGuideEvent('miss13') && !c.isGuideEvent('miss0'));
 });
+
+test('guides file: long headings parse quickly, "[" Markdown is not JSON, loose auto and steps values', async () => {
+  const { parseGuideFile, pickGuide } = await import('../server/feedback-core.js');
+  const t = Date.now();
+  parseGuideFile('## /x' + ' '.repeat(8000) + '!');
+  parseGuideFile(('## /x | ' + ' '.repeat(400) + 'x' + ' '.repeat(400) + ' !\n').repeat(200));
+  assert.ok(Date.now() - t < 500);
+  assert.equal(parseGuideFile('[![badge](x)](y)\n\n## /a/ | A ##\n1. Go | #go').guides[0].title, 'A');
+  assert.equal(parseGuideFile('{"guides":[]}').emptyOk, true);
+  assert.equal(parseGuideFile('<html>Sign in').emptyOk, false);
+  const j = parseGuideFile('[{"page":"/a/","title":"A","steps":["x"],"auto":"off"},{"page":"/b/","title":"B","steps":{"a":1}}]');
+  assert.equal(j.guides.length, 1);
+  assert.equal(j.guides[0].auto, false);
+  const g = [{ page: '/settings/*' }, { page: '/projects/' }, { page: '/p/:id' }];
+  assert.equal(pickGuide(g, '/settings')?.page, '/settings/*');
+  assert.equal(pickGuide(g, '/projects')?.page, '/projects/');
+  assert.equal(pickGuide(g, '/p/12/')?.page, '/p/:id');
+  assert.equal(pickGuide(g, '/other'), null);
+});

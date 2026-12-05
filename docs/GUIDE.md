@@ -894,18 +894,30 @@ the first guide is written.
 then the longest `*` prefix (`pickGuide()`). *Steps* are one per line; ending a line with ` | ` and a
 CSS selector lets Show me mark that part of the page. A report's Element field (section 26) is a
 ready-made selector. `**words**` show in bold. *Open by itself* (on by default) opens the guide the
-first time a person visits the page. Changing the title or the steps raises `version`, so the guide
-opens by itself once more for people who saw the old one. Renaming a page keeps its counts.
+first time a person visits the page. Saving a changed guide with **Show it again** ticked raises
+`version`, so it opens by itself once more for people who saw the old one; a typo fix leaves it off.
+Text after ` | ` that has spaces and none of `# . [ ] > : =` is treated as part of the step, not as a
+selector. Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
+`/settings/*` covers `/settings`). Renaming a page keeps its counts. Delete asks for a tick first.
 
 **The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
 `GET <base>/guide?page=<path>` (and again after each `pushState`, `replaceState` or back/forward, for
 single-page apps). The panel is a non-modal box above the button: the title, the numbered steps,
 **Show me**, and "Did this help? Yes / No". Show me walks the steps one at a time ("Step 2 of 5",
 Back, Next, Done): it adds `.fb-spot` to the step's element (a pulsing outline; no pulse under
-`prefers-reduced-motion`), scrolls it to the middle, and moves on when it is clicked or, for a field,
-changed. A selector that matches a hidden input marks its form's submit button. When the element is
-not on screen the panel says so and Next still works. Esc or ✕ closes it. Step text is set with
+`prefers-reduced-motion`), scrolls it to the middle (to the top on a phone, where the panel shows only
+the current step), and moves on when it is clicked or, for a text field or select, changed. A selector
+that matches a hidden input marks its form's submit button. When the element is not showing yet, the
+widget looks again for two seconds (pages that draw late), then says so and keeps watching, so opening
+the right tab marks it; Next skips it. A marked link or submit that leaves the page carries the
+walkthrough on to the next page when that page has the same guide (`sessionStorage`). Esc anywhere or
+✕ closes it; pressing ? while it is open closes it and shows the menu. Opening by itself does not take
+keyboard focus and is skipped while the page has a modal dialog open. Step text is set with
 `textContent`, so a guide cannot put markup on the page.
+
+Show me cannot mark parts inside an iframe, a shadow root or the page's own modal dialog: give those
+steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
+or an allowed docs site, can read them, so keep nothing private in a guide.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
 (pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per
@@ -928,7 +940,12 @@ hour and on **Sync now**, at most 256 KB; or a docs repo's CI pushes it with
 `PUT /api/feedback/guides` and the review token (`GET` lists the guides). The file's guides replace
 the ones it gave before, are read-only on the Guides page (marked "From file"), and win over a guide
 written on the page for the same path; guides written on the page for other paths stay. Each sync is
-recorded with its counts (added, changed, removed, unchanged, skipped) or its error.
+recorded with its counts (added, changed, removed, unchanged, skipped) or its error. A heading must
+start with `/` and put ` | ` before the title; a heading that does not is a plain section and its
+lines are ignored. A file that yields no guides (an error page, a sign-in page, an empty file) is
+refused and the current file guides are kept; to remove them all, push JSON `{"guides": []}`.
+`pullGuides()` fetches public https addresses only: it does not follow redirects, refuses localhost,
+IP addresses and single-word or `.local`/`.internal` hosts, and stops reading at 256 KB.
 
 **On a docs page** (`/guide-embed.js`). `<div data-heardback-guide="/projects/"></div>` plus
 `<script src="https://<heardback>/guide-embed.js" async></script>` renders that guide's title and
@@ -937,10 +954,11 @@ steps as a plain list in the page's own styles (`.heardback-guide`, `.heardback-
 allowlist, so the docs site must be listed under Settings > Install. The div's own text stays when the
 guide cannot be read.
 
-**Drift.** When Show me cannot find a step's element, the widget posts `missN` (N = step number) once
-per page load. The Guides page shows those steps with 30-day counts under Not found, and the third
-miss of the same step in a day posts one line to the new-report webhook, so a redesign that breaks a
-guide is noticed without anyone checking.
+**Drift.** When Show me cannot find a step's element on the page at all (a hidden one does not count),
+the widget posts `missN` (N = step number) once per page load. The server accepts it only for a step
+that exists and has a selector. The Guides page shows those steps with 30-day counts under Broken
+steps, and the third miss of the same step in a day posts one line to the new-report webhook, naming
+the stored guide page, so a redesign that breaks a guide is noticed without anyone checking.
 
 **Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
 `data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two

@@ -326,6 +326,10 @@ test('guides file: settings address, sync now, push by API, docs embed, alert on
     const a = app({ FEEDBACK_ROUTINE_TOKEN: 'routine-token-123' });
     await a.req('/signin', { method: 'POST', form: { email: 'boss@example.com', password: 'pw-admin' } });
     assert.match((await a.req('/admin/guides/', { method: 'POST', form: { action: 'source', guides_url: 'http://docs.example.com/g.md' } })).headers.get('location'), /e=url/);
+    for (const u of ['https://localhost/g.md', 'https://169.254.169.254/x', 'https://intranet/g.md']) {
+      await a.req('/admin/guides/', { method: 'POST', form: { action: 'source', guides_url: u } });
+      assert.match(await (await a.req('/admin/guides/')).text(), /public site name/);
+    }
     await a.req('/admin/guides/', { method: 'POST', form: { action: 'source', guides_url: 'https://docs.example.com/g.md' } });
     const page = await (await a.req('/admin/guides/')).text();
     assert.match(page, /From file/);
@@ -335,7 +339,7 @@ test('guides file: settings address, sync now, push by API, docs embed, alert on
 
     // CI push with the review token.
     assert.equal((await a.req('/api/feedback/guides', { method: 'PUT', body: '## /q/ | Q\n1. Hi.', cookies: new Map() })).status, 401);
-    const put = await a.req('/api/feedback/guides', { method: 'PUT', body: '## /q/ | Q\n1. Hi.', headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() });
+    const put = await a.req('/api/feedback/guides', { method: 'PUT', body: '## /q/ | Q\n1. Hi. | #hi\n2. Read on.', headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() });
     assert.deepEqual(await put.json(), { ok: true, added: 1, updated: 0, removed: 1, kept: 0, skipped: 0 });
     const listed = await (await a.req('/api/feedback/guides', { headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() })).json();
     assert.deepEqual(listed.guides.map(g => g.page), ['/q/']);
@@ -353,5 +357,18 @@ test('guides file: settings address, sync now, push by API, docs embed, alert on
     assert.equal(hook.length, 1);
     assert.match(hook[0].text, /Guide \/q\/: step 1/);
     assert.match(await (await a.req('/admin/guides/')).text(), /Step 1 \(4\)/);
+    // A step with no selector, or one that does not exist, is refused; text after the path never reaches the webhook.
+    const ev = body => a.req('/feedback/guide/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    assert.equal((await ev({ page: '/q/', kind: 'miss2' })).status, 422);
+    assert.equal((await ev({ page: '/q/', kind: 'miss12' })).status, 422);
+    for (let i = 0; i < 3; i++) await ev({ page: '/q/?\n<!channel> reset your password', kind: 'miss1' });
+    assert.ok(hook.every(h => !/channel|password/.test(h.text)));
+
+    // A file that answers with no guides (a sign-in page) keeps the guides; an explicit empty JSON list clears them.
+    const push = body => a.req('/api/feedback/guides', { method: 'PUT', body, headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() });
+    const bad = await push('<!doctype html><title>Sign in</title>');
+    assert.equal(bad.status, 422);
+    assert.match((await bad.json()).error, /Kept the 1/);
+    assert.equal((await (await push('{"guides":[]}')).json()).removed, 1);
   } finally { globalThis.fetch = real; }
 });

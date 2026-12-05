@@ -894,18 +894,30 @@ the first guide is written.
 then the longest `*` prefix (`pickGuide()`). *Steps* are one per line; ending a line with ` | ` and a
 CSS selector lets Show me mark that part of the page. A report's Element field (section 26) is a
 ready-made selector. `**words**` show in bold. *Open by itself* (on by default) opens the guide the
-first time a person visits the page. Changing the title or the steps raises `version`, so the guide
-opens by itself once more for people who saw the old one. Renaming a page keeps its counts.
+first time a person visits the page. Saving a changed guide with **Show it again** ticked raises
+`version`, so it opens by itself once more for people who saw the old one; a typo fix leaves it off.
+Text after ` | ` that has spaces and none of `# . [ ] > : =` is treated as part of the step, not as a
+selector. Paths match with or without a trailing slash (`/projects` finds `/projects/`, and
+`/settings/*` covers `/settings`). Renaming a page keeps its counts. Delete asks for a tick first.
 
 **The panel** (`client/guides.js`, imported by `feedback.js`). On load the widget calls
 `GET <base>/guide?page=<path>` (and again after each `pushState`, `replaceState` or back/forward, for
 single-page apps). The panel is a non-modal box above the button: the title, the numbered steps,
 **Show me**, and "Did this help? Yes / No". Show me walks the steps one at a time ("Step 2 of 5",
 Back, Next, Done): it adds `.fb-spot` to the step's element (a pulsing outline; no pulse under
-`prefers-reduced-motion`), scrolls it to the middle, and moves on when it is clicked or, for a field,
-changed. A selector that matches a hidden input marks its form's submit button. When the element is
-not on screen the panel says so and Next still works. Esc or ✕ closes it. Step text is set with
+`prefers-reduced-motion`), scrolls it to the middle (to the top on a phone, where the panel shows only
+the current step), and moves on when it is clicked or, for a text field or select, changed. A selector
+that matches a hidden input marks its form's submit button. When the element is not showing yet, the
+widget looks again for two seconds (pages that draw late), then says so and keeps watching, so opening
+the right tab marks it; Next skips it. A marked link or submit that leaves the page carries the
+walkthrough on to the next page when that page has the same guide (`sessionStorage`). Esc anywhere or
+✕ closes it; pressing ? while it is open closes it and shows the menu. Opening by itself does not take
+keyboard focus and is skipped while the page has a modal dialog open. Step text is set with
 `textContent`, so a guide cannot put markup on the page.
+
+Show me cannot mark parts inside an iframe, a shadow root or the page's own modal dialog: give those
+steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
+or an allowed docs site, can read them, so keep nothing private in a guide.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`
 (pressed Done on the last step), `yes` and `no` to `<base>/guide/event`. They are counted per guide per
@@ -928,7 +940,12 @@ hour and on **Sync now**, at most 256 KB; or a docs repo's CI pushes it with
 `PUT /api/feedback/guides` and the review token (`GET` lists the guides). The file's guides replace
 the ones it gave before, are read-only on the Guides page (marked "From file"), and win over a guide
 written on the page for the same path; guides written on the page for other paths stay. Each sync is
-recorded with its counts (added, changed, removed, unchanged, skipped) or its error.
+recorded with its counts (added, changed, removed, unchanged, skipped) or its error. A heading must
+start with `/` and put ` | ` before the title; a heading that does not is a plain section and its
+lines are ignored. A file that yields no guides (an error page, a sign-in page, an empty file) is
+refused and the current file guides are kept; to remove them all, push JSON `{"guides": []}`.
+`pullGuides()` fetches public https addresses only: it does not follow redirects, refuses localhost,
+IP addresses and single-word or `.local`/`.internal` hosts, and stops reading at 256 KB.
 
 **On a docs page** (`/guide-embed.js`). `<div data-heardback-guide="/projects/"></div>` plus
 `<script src="https://<heardback>/guide-embed.js" async></script>` renders that guide's title and
@@ -937,10 +954,11 @@ steps as a plain list in the page's own styles (`.heardback-guide`, `.heardback-
 allowlist, so the docs site must be listed under Settings > Install. The div's own text stays when the
 guide cannot be read.
 
-**Drift.** When Show me cannot find a step's element, the widget posts `missN` (N = step number) once
-per page load. The Guides page shows those steps with 30-day counts under Not found, and the third
-miss of the same step in a day posts one line to the new-report webhook, so a redesign that breaks a
-guide is noticed without anyone checking.
+**Drift.** When Show me cannot find a step's element on the page at all (a hidden one does not count),
+the widget posts `missN` (N = step number) once per page load. The server accepts it only for a step
+that exists and has a selector. The Guides page shows those steps with 30-day counts under Broken
+steps, and the third miss of the same step in a day posts one line to the new-report webhook, naming
+the stored guide page, so a redesign that breaks a guide is noticed without anyone checking.
 
 **Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
 `data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two
@@ -988,9 +1006,9 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 <header><h2 id="fb-guide-title" tabindex="-1" data-fb-guide-title></h2><button type="button" class="btn-small secondary" data-fb-guide-close aria-label="Close the guide">✕</button></header>
 <ol class="fb-steps" data-fb-steps></ol>
 <p class="fb-step-count" role="status" data-fb-step-count hidden></p>
-<p class="hint" data-fb-step-missing hidden>That part isn’t on screen right now. Scroll or open the right tab, then press Next.</p>
+<p class="hint" role="status" data-fb-step-missing hidden>That part isn’t showing yet. Open the tab or section it’s in and it will be marked, or press Next to skip it.</p>
 <footer><button type="button" class="btn" data-fb-show>Show me</button><button type="button" class="btn-small secondary" data-fb-back hidden>Back</button><button type="button" class="btn-small" data-fb-next hidden>Next</button></footer>
-<p class="fb-vote" data-fb-vote-row>Did this help? <button type="button" class="btn-small secondary" data-fb-vote="yes">Yes</button> <button type="button" class="btn-small secondary" data-fb-vote="no">No</button> <span data-fb-thanks hidden>Thanks for telling us.</span></p>
+<p class="fb-vote" data-fb-vote-row>Did this help? <button type="button" class="btn-small secondary" data-fb-vote="yes">Yes</button> <button type="button" class="btn-small secondary" data-fb-vote="no">No</button> <span role="status" data-fb-thanks hidden>Thanks for telling us.</span></p>
 </section>
 <dialog class="fb-dialog" aria-labelledby="fb-title"><form method="dialog" class="fb-form" data-fb-form>
 <header><h2 id="fb-title">Feedback on this page</h2><button type="submit" value="cancel" formnovalidate class="btn-small secondary" aria-label="Close">✕</button></header>
@@ -1075,11 +1093,12 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 .fb-result.warn { color: var(--warn); }
 
 /* page guides: the ? menu, the guide panel, and the mark on the page's own element (Show me) */
-.fb-menu { position: fixed; right: 20px; bottom: 76px; z-index: 61; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-lg); }
+.fb-menu { position: fixed; right: 20px; bottom: 76px; z-index: 62; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-lg); }
 .fb-menu button { display: block; width: 100%; padding: 9px 12px; border: 0; border-radius: var(--r-md); background: none; color: var(--text); font: 500 .875rem/1.3 var(--font); text-align: left; cursor: pointer; }
 .fb-menu button:hover, .fb-menu button:focus-visible { background: var(--tint); color: var(--tint-ink); outline: none; }
 .fb-guide { position: fixed; right: 20px; bottom: 80px; z-index: 61; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 112px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font-size: .875rem; }
 .fb-menu[hidden], .fb-guide[hidden], .fb-guide [hidden] { display: none; }
+.fb-vote [aria-disabled="true"] { opacity: .55; cursor: default; }
 .fb-guide header, .fb-guide footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fb-guide footer { justify-content: flex-start; }
 .fb-guide h2 { margin: 0; font-size: 1rem; outline: none; }
@@ -1087,6 +1106,7 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 .fb-steps li { padding: 2px 6px; border-radius: var(--r-sm); }
 .fb-steps li.fb-now { background: var(--tint); color: var(--tint-ink); font-weight: 600; }
 .fb-steps li.fb-done { color: var(--muted); }
+.fb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .fb-step-count { margin: 0; color: var(--muted); font-size: .8125rem; }
 .fb-vote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .8125rem; }
 .fb-spot { outline: 3px solid var(--primary, #2563eb) !important; outline-offset: 3px !important; border-radius: 4px; box-shadow: 0 0 0 8px rgb(37 99 235 / .18) !important; animation: fb-spot 1.6s ease-in-out infinite; }
@@ -1134,7 +1154,9 @@ a page without a guide opens the form straight from the ?; counts appear on the 
 .road-card h3 { margin: 0 0 6px; font-size: .9375rem; color: var(--text); }
 .road-card p { margin: 0; color: var(--text-2); font-size: .875rem; }
 
-@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-menu, .fb-guide { right: 14px; bottom: 68px; } .fb-strip a:first-of-type { margin-left: 0; } }
+@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-menu, .fb-guide { right: 14px; bottom: 68px; }
+  .fb-guide.fb-walking .fb-steps li:not(.fb-now) { display: none; } .fb-guide.fb-walking { max-height: 45vh; }
+  .fb-guide .btn-small, .fb-menu button { min-height: 40px; min-width: 44px; } .fb-strip a:first-of-type { margin-left: 0; } }
 @media print { .fb-fab, .fb-strip, .fb-dialog, .fb-pick-box, .fb-pick-hint, .fb-menu, .fb-guide { display: none !important; } .fb-spot { outline: 0 !important; box-shadow: none !important; } }
 ```
 
@@ -1546,7 +1568,8 @@ for (const sel of document.querySelectorAll('[data-fb-autosubmit]')) sel.addEven
 // widget, and the mark goes on the host page's own element (the .fb-spot rule is in feedback.css and
 // the embed's page styles).
 
-const SEEN = 'hb-guide:';
+const SEEN = 'hb-guide:', RESUME = 'hb-guide-at';
+const FIELD = 'input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]), select, textarea';
 
 /** Sets up the menu and the panel. Returns { fab(): true when it handled the ? press }. */
 export function pageGuides({ root, credentials = 'same-origin', headers = () => ({}) }) {
@@ -1560,7 +1583,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
   const votes = [...panel.querySelectorAll('[data-fb-vote]')];
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set();
+  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set(), poll = null, voted = false, finished = false;
 
   const send = kind => {
     if (!guide) return;
@@ -1596,68 +1619,111 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     list.textContent = '';
     for (const st of guide.steps) { const li = document.createElement('li'); rich(li, st.text); list.append(li); }
     showBtn.hidden = !guide.steps.some(st => st.target);
-    for (const v of votes) v.disabled = false;
+    voted = false;
+    for (const v of votes) v.removeAttribute('aria-disabled');
     thanks.hidden = true;
   }
 
-  /** What a step points at, when it is on the page and on screen. A hidden field marks its form's button. */
+  /**
+   * What a step points at: { el } when it is on screen, { hidden: true } when it is on the page but not
+   * showing (a closed tab or section), or {} when nothing matches. A hidden field marks its form's button.
+   */
   function target(st) {
-    if (!st?.target) return null;
     let el = null;
-    try { el = document.querySelector(st.target); } catch { return null; }
+    try { el = document.querySelector(st.target); } catch { return {}; }
     if (el && el.type === 'hidden') el = el.form?.querySelector('button, [type="submit"]') || null;
-    return el && el.getClientRects().length ? el : null;
+    if (!el) return {};
+    return el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden' ? { el } : { hidden: true };
   }
   function unmark() {
+    clearInterval(poll); poll = null;
     spot?.classList.remove('fb-spot');
     if (spot && waiting) { spot.removeEventListener('click', waiting); spot.removeEventListener('change', waiting); }
     spot = null; waiting = null;
+  }
+  const narrow = () => matchMedia('(max-width: 640px)').matches;
+  const save = () => { try { sessionStorage.setItem(RESUME, JSON.stringify({ page: guide.page, version: guide.version, at })); } catch { /* private mode */ } };
+  const forget = () => { try { sessionStorage.removeItem(RESUME); } catch { /* private mode */ } };
+  function mark(el) {
+    missing.hidden = true;
+    spot = el;
+    el.classList.add('fb-spot');
+    // On a phone the panel fills the lower half, so the marked part goes to the top.
+    el.scrollIntoView({ block: narrow() ? 'start' : 'center', behavior: reduced() ? 'auto' : 'smooth' });
+    // Using the marked part moves on. A field moves on once it is changed, not when it is clicked into.
+    // A link or a submit may leave the page first: the walkthrough picks up again on the next page.
+    waiting = () => {
+      if (at < guide.steps.length - 1) { at += 1; save(); setTimeout(() => step(at), 0); }
+      else { finish(); forget(); }
+    };
+    if (el.matches(FIELD)) el.addEventListener('change', waiting, { once: true });
+    else el.addEventListener('click', waiting, { once: true });
   }
   function step(n) {
     unmark();
     at = n;
     [...list.children].forEach((li, k) => { li.classList.toggle('fb-now', k === at); li.classList.toggle('fb-done', k < at); if (k === at) li.setAttribute('aria-current', 'step'); else li.removeAttribute('aria-current'); });
     count.hidden = false;
+    // The visible line is the step number; screen readers also hear the step itself.
     count.textContent = `Step ${at + 1} of ${guide.steps.length}`;
+    const said = document.createElement('span');
+    said.className = 'fb-sr';
+    said.textContent = `: ${guide.steps[at].text.replace(/\*\*/g, '')}`;
+    count.append(said);
+    panel.classList.add('fb-walking');
+    save();
     back.hidden = false; back.disabled = at === 0;
     next.hidden = false; next.textContent = at === guide.steps.length - 1 ? 'Done' : 'Next';
     showBtn.hidden = true;
-    const st = guide.steps[at], el = target(st);
-    missing.hidden = !!el || !st.target;
-    // A step whose part of the page is not there: counted once per page load, so a broken guide shows on the Guides page.
-    if (!el && st.target && !missed.has(at)) { missed.add(at); send(`miss${at + 1}`); }
-    if (!el) return;
-    spot = el;
-    el.classList.add('fb-spot');
-    el.scrollIntoView({ block: 'center', behavior: reduced() ? 'auto' : 'smooth' });
-    // Using the marked part moves on (a link or a submit may leave the page first, which is fine).
-    waiting = () => { if (at < guide.steps.length - 1) setTimeout(() => step(at + 1), 0); };
-    el.addEventListener('click', waiting, { once: true });
-    if (el.matches('input, select, textarea')) el.addEventListener('change', waiting, { once: true });
+    const st = guide.steps[at], cur = at;
+    missing.hidden = true;
+    if (!st.target) return;
+    const first = target(st);
+    if (first.el) return mark(first.el);
+    // Not showing yet: look again for a moment (pages that draw late), then keep watching while the hint asks
+    // the person to open the right tab. Only a part that is not on the page at all counts as a broken step,
+    // once per page load, so the Guides page and the team alert are not set off by a closed tab.
+    let tries = 0;
+    poll = setInterval(() => {
+      if (at !== cur) return clearInterval(poll);
+      const t = target(st);
+      if (t.el) { clearInterval(poll); poll = null; return mark(t.el); }
+      tries += 1;
+      if (tries === 8) {
+        missing.hidden = false;
+        if (!t.hidden && !missed.has(cur)) { missed.add(cur); send(`miss${cur + 1}`); }
+      }
+      if (tries > 240) { clearInterval(poll); poll = null; }
+    }, 250);
   }
+  const finish = () => { if (!finished) { finished = true; send('done'); } };
   function reset() {
-    unmark(); at = -1;
+    unmark(); at = -1; finished = false; panel.classList.remove('fb-walking');
     for (const li of list.children) { li.classList.remove('fb-now', 'fb-done'); li.removeAttribute('aria-current'); }
     count.hidden = true; missing.hidden = true; back.hidden = true; next.hidden = true;
     showBtn.hidden = !guide?.steps.some(st => st.target);
   }
   function show(kind) {
     if (!guide) return;
+    closeMenu(false);
     reset();
     panel.hidden = false;
-    send(kind);
-    title.focus({ preventScroll: true });
+    if (kind) send(kind);
+    // Opening by itself leaves keyboard focus where the page put it.
+    if (kind !== 'auto') title.focus({ preventScroll: true });
   }
-  const hide = focus => { reset(); panel.hidden = true; if (focus) fab.focus(); };
+  const hide = focus => { reset(); forget(); panel.hidden = true; if (focus) fab.focus(); };
 
   $('[data-fb-guide-close]').addEventListener('click', () => hide(true));
-  panel.addEventListener('keydown', e => { if (e.key === 'Escape') { e.preventDefault(); hide(true); } });
-  showBtn.addEventListener('click', () => { send('show'); step(0); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !panel.hidden && !root.querySelector('dialog[open]')) { e.preventDefault(); hide(e.composedPath().includes(root)); } });
+  showBtn.addEventListener('click', () => { send('show'); step(0); next.focus(); });
   back.addEventListener('click', () => { if (at > 0) step(at - 1); });
-  next.addEventListener('click', () => { if (at >= guide.steps.length - 1) { send('done'); hide(true); } else step(at + 1); });
+  next.addEventListener('click', () => { if (at >= guide.steps.length - 1) { finish(); hide(true); } else step(at + 1); });
   for (const v of votes) v.addEventListener('click', () => {
+    if (voted) return;
+    voted = true;
     send(v.dataset.fbVote);
-    for (const o of votes) o.disabled = true;
+    for (const o of votes) o.setAttribute('aria-disabled', 'true');
     thanks.hidden = false;
   });
 
@@ -1670,11 +1736,14 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     fab.setAttribute('aria-label', guide ? 'Help and feedback for this page' : 'Send feedback about this page');
     fab.title = guide ? 'Help and feedback' : 'Send feedback';
   }
+  const modal = () => { try { return !!document.querySelector('dialog:modal'); } catch { return !!document.querySelector('dialog[open]'); } };
   async function load() {
     const path = location.pathname;
     if (path === loadedFor) return;
     loadedFor = path;
-    if (guide) hide(false);
+    let resume = null;
+    try { resume = JSON.parse(sessionStorage.getItem(RESUME) || 'null'); } catch { /* none */ }
+    if (guide) { reset(); panel.hidden = true; }
     closeMenu(false);
     guide = null; missed = new Set(); labels();
     try {
@@ -1684,8 +1753,13 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
       guide = out.guide;
     } catch { return; }
     labels(); fill();
-    // First visit: open by itself once, unless the feedback form is open.
-    if (guide.auto && !seen(guide) && !root.querySelector('dialog[open]')) { markSeen(guide); show('auto'); }
+    // A walkthrough that left the page (a marked link or a submit) carries on here when this page has the same guide.
+    if (resume && resume.page === guide.page && resume.version === guide.version && resume.at < guide.steps.length) {
+      markSeen(guide); show(null); step(resume.at); return;
+    }
+    forget();
+    // First visit: open by itself once, unless the feedback form or one of the page's own dialogs is open.
+    if (guide.auto && !seen(guide) && !root.querySelector('dialog[open]') && !modal()) { markSeen(guide); show('auto'); }
     else markSeen(guide);
   }
   // Apps that change pages without a reload: look again after each page change.
@@ -1699,7 +1773,8 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   return {
     fab() {
       if (!guide) return false;
-      if (menu.hidden) openMenu(); else closeMenu(false);
+      // The menu goes in front: an open guide closes so the menu is never hidden behind it.
+      if (menu.hidden) { if (!panel.hidden) hide(false); openMenu(); } else closeMenu(false);
       return true;
     },
   };
@@ -1851,6 +1926,8 @@ export function cleanGuideSteps(raw) {
     let text = '', target = '';
     if (x && typeof x === 'object') ({ text = '', target = '' } = x);
     else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
+    // "Pick Yes | No in the box" is a sentence, not a selector: words with spaces and no # . [ > : stay text.
+    if (/\s/.test(String(target).trim()) && !/[#.[\]>:=]/.test(target)) { text = `${text} | ${target}`; target = ''; }
     return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
   }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
 }
@@ -1867,16 +1944,24 @@ export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${s
  */
 export function parseGuideFile(text) {
   const raw = String(text ?? '').replace(/^\uFEFF/, '');
-  let list = [];
+  let list = null, json = false;
   if (/^\s*[[{]/.test(raw)) {
-    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; } catch { return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
-  } else {
+    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; json = true; }
+    catch { if (/^\s*\{/.test(raw)) return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
+  }
+  if (!list) {
+    list = [];
     let cur = null, fence = false;
     for (const line of raw.split(/\r?\n/)) {
+      if (line.length > 1000) continue;
       if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
       if (fence) continue;
-      const h = line.match(/^#{1,6}\s+(\/\S*)\s*(?:\|\s*(.+?))?\s*#*\s*$/);
-      if (h) { cur = { page: h[1], title: (h[2] || '').trim(), steps: [], auto: true }; list.push(cur); continue; }
+      const h = line.match(/^#{1,6}\s+(\/\S*)(.*)$/);
+      if (h) {
+        const rest = h[2].replace(/#+\s*$/, '').trim();
+        cur = { page: h[1], title: rest.startsWith('|') ? rest.slice(1).trim() : '', steps: [], auto: true };
+        list.push(cur); continue;
+      }
       if (/^#{1,6}\s/.test(line)) { cur = null; continue; }
       if (!cur) continue;
       const a = line.match(/^\s*auto:\s*(yes|no|true|false|on|off)\s*$/i);
@@ -1888,21 +1973,24 @@ export function parseGuideFile(text) {
   const out = new Map();
   let skipped = 0;
   for (const g of list) {
-    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(g?.steps);
+    const okSteps = Array.isArray(g?.steps) || typeof g?.steps === 'string';
+    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = okSteps ? cleanGuideSteps(g.steps) : [];
     if (!page || !title || !steps.length || out.has(page) || out.size >= LIMITS.GUIDES) { skipped++; continue; }
-    out.set(page, { page, title, steps, auto: g.auto !== false && g.auto !== 0 && g.auto !== 'no' });
+    out.set(page, { page, title, steps, auto: !/^(false|0|no|off)$/i.test(String(g.auto ?? true)) });
   }
-  return { guides: [...out.values()], skipped };
+  return { guides: [...out.values()], skipped, emptyOk: json && !list.length };
 }
 
 /** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
 export function pickGuide(guides, path) {
-  const p = String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/';
-  const shape = viewShape(p);
+  const slash = x => (x.endsWith('/') ? x : x + '/');
+  const p = slash(String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/');
+  const shape = slash(viewShape(p.length > 1 ? p.slice(0, -1) : p));
   let best = null;
   for (const g of guides || []) {
-    if (g.page === p) return g;
-    if (g.page === shape) best = best && !best.page.endsWith('*') ? best : g;
+    const gp = g.page.endsWith('*') ? g.page : slash(g.page);
+    if (gp === p) return g;
+    if (gp === shape) best = best && !best.page.endsWith('*') ? best : g;
     else if (g.page.endsWith('*') && (p.startsWith(g.page.slice(0, -1)) || shape.startsWith(g.page.slice(0, -1)))
       && (!best || (best.page.endsWith('*') && g.page.length > best.page.length))) best = g;
   }
@@ -2719,8 +2807,9 @@ export async function guideFor(ctx, page, { exact = false } = {}) {
     return { status: 200, json: { ok: true, guide: guideOut(r) } };
   }
   const path = cleanPage(String(page || '/')).split('?')[0] || '/';
-  const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page = ? OR page = ? OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
-    [guideScope(ctx), path, viewShape(path), '%*']);
+  const alt = x => (x.length > 1 && x.endsWith('/') ? x.slice(0, -1) : x + '/'), shape = viewShape(path);
+  const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page IN (?, ?, ?, ?) OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
+    [guideScope(ctx), path, alt(path), shape, alt(shape), '%*']);
   return { status: 200, json: { ok: true, guide: guideOut(pickGuide(rows, path)) } };
 }
 
@@ -2733,11 +2822,15 @@ export async function guideEvent(ctx, body) {
   if (!guidesOn(ctx)) return { status: 404, json: { ok: false } };
   const page = cleanGuidePage(body?.page), kind = body?.kind;
   if (!page || !isGuideEvent(kind)) return { status: 422, json: { ok: false } };
-  if (!await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page])) return { status: 404, json: { ok: false } };
+  const g = await ctx.db.first('SELECT steps FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page]);
+  if (!g) return { status: 404, json: { ok: false } };
+  // A miss counts only for a step that exists and marks something, so a made-up step cannot raise an alert.
+  const miss = String(kind).match(/^miss(\d+)$/);
+  if (miss && !guideSteps(g.steps)[Number(miss[1]) - 1]?.target) return { status: 422, json: { ok: false } };
   await ctx.db.run(`INSERT INTO feedback_guide_events (scope, page, kind, day, n) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (scope, page, kind, day) DO UPDATE SET n = feedback_guide_events.n + 1`, [guideScope(ctx), page, kind, today()]);
   const count = Number((await ctx.db.first('SELECT n FROM feedback_guide_events WHERE scope = ? AND page = ? AND kind = ? AND day = ?', [guideScope(ctx), page, kind, today()]))?.n || 0);
-  return { status: 200, json: { ok: true }, count };
+  return { status: 200, json: { ok: true }, count, page };
 }
 
 /**
@@ -2773,6 +2866,7 @@ export async function saveGuide(ctx, f, adminEmail) {
   if (f.get('action') === 'delete') {
     const page = cleanGuidePage(f.get('page'));
     if (await fromFile(page)) return { status: 303, redirect: `/admin/guides/?e=file&page=${encodeURIComponent(page)}` };
+    if (!f.get('sure')) return { status: 303, redirect: `/admin/guides/?e=sure${page ? `&page=${encodeURIComponent(page)}` : ''}#guide` };
     if (page) {
       await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
@@ -2789,15 +2883,20 @@ export async function saveGuide(ctx, f, adminEmail) {
   if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
   if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
   const json = JSON.stringify(steps);
-  // A changed title or steps raise the version, so the guide opens by itself once more for people who saw the old one.
-  const version = old ? Number(old.version) + (old.title !== title || old.steps !== json ? 1 : 0) : 1;
+  // "Show it again" raises the version, so the guide opens by itself once more for people who saw the old one.
+  // A typo fix leaves it off, so nobody gets the guide pushed at them twice for a comma.
+  const version = old ? Number(old.version) + (f.get('again') && (old.title !== title || old.steps !== json) ? 1 : 0) : 1;
   if (old) {
     await ctx.db.run('UPDATE feedback_guides SET page = ?, title = ?, steps = ?, auto_open = ?, version = ?, updated_by = ?, updated_at = ? WHERE scope = ? AND page = ?',
       [page, title, json, auto, version, adminEmail, iso(), sc, was || page]);
-    if (was && was !== page) await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+    if (was && was !== page) {
+      await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+      await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+    }
   } else {
-    await ctx.db.run('INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [sc, page, title, json, auto, version, adminEmail, iso()]);
+    await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+    await ctx.db.run(`INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (scope, page) DO NOTHING`, [sc, page, title, json, auto, version, adminEmail, iso()]);
   }
   return { status: 303, redirect: `/admin/guides/?saved=1&page=${encodeURIComponent(page)}` };
 }
@@ -2808,15 +2907,24 @@ export async function saveGuide(ctx, f, adminEmail) {
  * wins). A changed title or steps raise the version. Returns { ok, added, updated, removed, kept, skipped }.
  */
 export async function syncGuides(ctx, text, by = 'guides file') {
-  const sc = guideScope(ctx), { guides, skipped, error } = parseGuideFile(text);
+  const sc = guideScope(ctx), { guides, skipped, error, emptyOk } = parseGuideFile(text);
   if (error) return { ok: false, error, added: 0, updated: 0, removed: 0, kept: 0, skipped };
   const have = new Map((await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? LIMIT ${LIMITS.GUIDES * 2}`, [sc])).map(r => [r.page, r]));
+  // A file with no guides is far more often a sign-in or error page than a real "remove them all", so nothing
+  // is deleted unless the file says so in JSON ({ "guides": [] }).
+  const fileCount = [...have.values()].filter(r => r.source === 'file').length;
+  if (!guides.length && !emptyOk && fileCount) {
+    return { ok: false, error: `No guides found in the file. Kept the ${fileCount} you have.`, added: 0, updated: 0, removed: 0, kept: fileCount, skipped };
+  }
   let added = 0, updated = 0, kept = 0, removed = 0;
   const now = iso();
   for (const g of guides) {
     const json = JSON.stringify(g.steps), auto = g.auto ? 1 : 0, old = have.get(g.page);
     if (!old) {
-      await ctx.db.run("INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, source, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'file', ?, ?)", [sc, g.page, g.title, json, auto, by, now]);
+      await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, g.page]);
+      await ctx.db.run(`INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, source, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'file', ?, ?)
+        ON CONFLICT (scope, page) DO UPDATE SET title = excluded.title, steps = excluded.steps, auto_open = excluded.auto_open, source = 'file', updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+        [sc, g.page, g.title, json, auto, by, now]);
       added++; continue;
     }
     const changed = old.title !== g.title || old.steps !== json;
@@ -2829,23 +2937,46 @@ export async function syncGuides(ctx, text, by = 'guides file') {
   for (const [page, r] of have) {
     if (r.source !== 'file' || inFile.has(page)) continue;
     await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+    await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
     removed++;
   }
   return { ok: true, added, updated, removed, kept, skipped };
 }
 
-/** Fetch a guides file from an https address (at most 256 KB, 10 seconds) and load it with syncGuides(). */
+/** True for a host name that points inside the server's own network: localhost, an IP literal, .local or .internal. */
+const privateHost = h => /^(localhost|.*\.localhost|.*\.local|.*\.internal|\[.*\]|\d+\.\d+\.\d+\.\d+|\d+)$/i.test(h) || !h.includes('.');
+
+/**
+ * Fetch a guides file from a public https address and load it with syncGuides(). Redirects are not followed,
+ * addresses inside the server's network are refused, and reading stops at 256 KB or 10 seconds.
+ */
 export async function pullGuides(ctx, url) {
+  const MAX = 256 * 1024;
   let u;
   try { u = new URL(String(url || '')); } catch { return { ok: false, error: 'The guides file address is not a valid URL.' }; }
   if (u.protocol !== 'https:') return { ok: false, error: 'The guides file address must start with https://.' };
-  let text;
+  if (privateHost(u.hostname) || u.username || u.password) return { ok: false, error: 'The guides file address must be a public site name.' };
+  let text = '';
   try {
-    const res = await fetch(u.href, { headers: { accept: 'application/json, text/markdown, text/plain' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return { ok: false, error: `The guides file could not be read (the server answered ${res.status}).` };
-    text = await res.text();
+    const res = await fetch(u.href, { redirect: 'manual', headers: { accept: 'application/json, text/markdown, text/plain' }, signal: AbortSignal.timeout(10000) });
+    if (res.status >= 300 && res.status < 400) return { ok: false, error: 'The guides file address redirects somewhere else. Use the final address.' };
+    if (!res.ok) return { ok: false, error: res.status === 404 ? 'The guides file address was not found.' : 'The guides file could not be read. Check the address and that the file is public.' };
+    if (Number(res.headers.get('content-length') || 0) > MAX) return { ok: false, error: 'The guides file is larger than 256 KB.' };
+    const reader = res.body?.getReader?.();
+    if (!reader) text = await res.text();
+    else {
+      const dec = new TextDecoder();
+      for (let size = 0; ;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > MAX) { await reader.cancel().catch(() => {}); return { ok: false, error: 'The guides file is larger than 256 KB.' }; }
+        text += dec.decode(value, { stream: true });
+      }
+      text += dec.decode();
+    }
   } catch { return { ok: false, error: 'The guides file could not be reached.' }; }
-  if (text.length > 256 * 1024) return { ok: false, error: 'The guides file is larger than 256 KB.' };
+  if (text.length > MAX) return { ok: false, error: 'The guides file is larger than 256 KB.' };
   return syncGuides(ctx, text, u.host);
 }
 

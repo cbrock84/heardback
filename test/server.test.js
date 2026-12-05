@@ -372,7 +372,10 @@ test('page guides: the guide for a page, counts, edits and scope', async () => {
   await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/*', title: 'Export a list', steps: 'Press **Export**. | #export\nPick a format.' }), 'admin@example.com');
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.version, 1);
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.auto, false);
-  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/:id/', title: 'Export a list', steps: 'Press **Export**.' }), 'admin@example.com');
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/*', title: 'Export a list.', steps: 'Press **Export**. | #export\nPick a format.' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.version, 1, 'a typo fix without "Show it again" keeps the version');
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/:id/', title: 'Export a list', steps: 'Press **Export**. | Pick Yes or No', again: '1' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/7/')).json.guide.steps[0].target, '', 'a sentence after " | " stays text');
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide, null);
   assert.equal((await s.guideFor(ctx, '/projects/7/')).json.guide.version, 2);
   assert.equal((await s.adminGuides(ctx)).guides[0].counts.yes, 2);
@@ -387,7 +390,8 @@ test('page guides: the guide for a page, counts, edits and scope', async () => {
   await s.countView(ctx, ana, '/projects/3/');
   assert.deepEqual((await s.adminGuides(ctx)).next.map(n => n.path), ['/billing/']);
 
-  await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/' }), 'admin@example.com');
+  assert.match((await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/' }), 'admin@example.com')).redirect, /e=sure/);
+  await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/', sure: '1' }), 'admin@example.com');
   assert.equal((await s.adminGuides(ctx)).guides.length, 0);
   assert.equal((await s.guideEvent(ctx, { page: '/projects/:id/', kind: 'open' })).status, 404);
   assert.equal((await s.guideFor({ ...ctx, config: { ...ctx.config, FEEDBACK_GUIDES_ENABLED: 'false' } }, '/projects/')).json.guide, null);
