@@ -41,7 +41,8 @@ const errors = [];
 
 // ---- Stable selectors and the trail ----
 
-const TEST_ATTRS = ['data-testid', 'data-test', 'data-cy', 'data-qa'];
+// data-guide first: an attribute put there for guides (a step's "| @key") outlives any redesign.
+const TEST_ATTRS = ['data-guide', 'data-testid', 'data-test', 'data-cy', 'data-qa'];
 const unique = sel => { try { return document.querySelectorAll(sel).length === 1; } catch { return false; } };
 // Generated ids (long hex, many digits) change between builds, so they are not used.
 const stableId = id => id && id.length <= 60 && !/\d{4,}|^[a-f0-9-]{16,}$|^:r/i.test(id);

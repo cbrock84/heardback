@@ -211,3 +211,11 @@ test('guides file: long headings parse quickly, "[" Markdown is not JSON, loose 
   assert.equal(pickGuide(g, '/p/12/')?.page, '/p/:id');
   assert.equal(pickGuide(g, '/other'), null);
 });
+
+test('guide steps: "@key" is short for [data-guide="key"], and reads back as "@key"', () => {
+  const steps = c.cleanGuideSteps('Press **Export**. | @export\nPick one. | @bad key\nThen this. | #x');
+  assert.equal(steps[0].target, '[data-guide="export"]');
+  assert.equal(steps[1].target, '');
+  assert.equal(c.guideStepsText(steps).split('\n')[0], 'Press **Export**. | @export');
+  assert.equal(c.parseGuideFile('## /a/ | A\n1. Go | @go').guides[0].steps[0].target, '[data-guide="go"]');
+});

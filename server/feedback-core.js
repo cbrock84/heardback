@@ -140,12 +140,15 @@ export function cleanGuideSteps(raw) {
     else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
     // "Pick Yes | No in the box" is a sentence, not a selector: words with spaces and no # . [ > : stay text.
     if (/\s/.test(String(target).trim()) && !/[#.[\]>:=]/.test(target)) { text = `${text} | ${target}`; target = ''; }
+    // "@export" is short for [data-guide="export"]: a key the app keeps on that element for guides.
+    const key = String(target).trim().match(/^@([A-Za-z0-9_-]{1,80})$/);
+    if (key) target = `[data-guide="${key[1]}"]`;
     return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
   }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
 }
 
 /** Steps back to the one-per-line text the admin form edits. */
-export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target.replace(/^\[data-guide="([A-Za-z0-9_-]{1,80})"\]$/, '@$1')}` : st.text)).join('\n');
 
 /**
  * A guides file: the one place guides are written when they live with your docs. Either JSON
