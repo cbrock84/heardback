@@ -758,6 +758,7 @@ export async function saveGuide(ctx, f, adminEmail) {
   if (await fromFile(was || page) || (page !== was && await fromFile(page))) return back('file');
   const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
   if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
+  if (!was && old) return back('taken'); // a new guide never overwrites one already on that page
   if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
   const json = JSON.stringify(steps);
   // "Show it again" raises the version, so the guide opens by itself once more for people who saw the old one.

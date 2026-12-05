@@ -921,12 +921,23 @@ Show me cannot mark parts inside an iframe, a shadow root or the page's own moda
 steps no selector. Guide text and selectors are public: anyone who can load a page with the widget,
 or an allowed docs site, can read them, so keep nothing private in a guide.
 
+**Recording a guide** (`client/recorder.js`). **Record** on the Guides page opens the page with
+`#hb-record` on the address (`GET /admin/guides/record?path=`, same-site paths only). A bar at the top
+says "Recording a guide"; the admin does the task as normal, across pages if needed. Each click becomes
+"Press **Label**. | selector" and each changed field "Fill in **Label**. | selector", using the same
+stable selectors as the element picker (`data-guide` first). Stop opens the Guides page with the page
+and steps filled in (`?new=&steps=`) to edit and save. **Point at it** beside the steps of a guide
+opens its page with `#hb-point=<page>`; one click adds that step (`?page=&add=`). The draft stays in the
+browser (`sessionStorage`) until saved, and saving needs an admin sign-in. On another site with the
+install snippet, add `#hb-record` to the page's address there. Saving a new guide on a page that
+already has one is refused.
+
 **When a guide does not help.** Answering No, or pressing **This step is wrong** during Show me, opens
 the feedback form with the guide's title and step at the start of the comment, the step's part of the
 page picked, and the kind set (a question for No, a problem for a wrong step). The report is tagged
 `guide` and pinned to the guide (`feedback_guide_reports`: report id, guide page, step). The Guides page
 shows each guide's open pinned reports; after fixing the guide, **Tell them it's fixed** marks them fixed
-with a What changed note and sends each person the usual closure notice (section 7). Removing a guide
+with a What changed note and sends each person the usual closure notice (section 12). Removing a guide
 removes its pins; renaming moves them.
 
 **Counts.** The widget posts `open` (from the menu), `auto` (opened by itself), `show`, `done`

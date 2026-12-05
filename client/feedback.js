@@ -11,6 +11,7 @@
 // Page guides (the ? menu, Help for this page, Show me) are in guides.js, next to this file.
 
 import { pageGuides } from './guides.js';
+import { guideRecorder } from './recorder.js';
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -43,11 +44,13 @@ const errors = [];
 
 // data-guide first: an attribute put there for guides (a step's "| @key") outlives any redesign.
 const TEST_ATTRS = ['data-guide', 'data-testid', 'data-test', 'data-cy', 'data-qa'];
+// Inside quotes only " and \ need escaping, so selectors stay readable: [aria-label="Open Billing export"].
+const attr = v => String(v).replace(/["\\]/g, '\\$&').replace(/\n/g, '\\a ');
 const unique = sel => { try { return document.querySelectorAll(sel).length === 1; } catch { return false; } };
 // Generated ids (long hex, many digits) change between builds, so they are not used.
 const stableId = id => id && id.length <= 60 && !/\d{4,}|^[a-f0-9-]{16,}$|^:r/i.test(id);
 function anchorOf(el) {
-  for (const a of TEST_ATTRS) { const v = el.getAttribute(a); if (v) return `[${a}="${CSS.escape(v)}"]`; }
+  for (const a of TEST_ATTRS) { const v = el.getAttribute(a); if (v) return `[${a}="${attr(v)}"]`; }
   return stableId(el.id) ? `#${CSS.escape(el.id)}` : null;
 }
 /** The most stable unique selector: test id, then id, then a labelled attribute, then a short path from the nearest anchor. */
@@ -57,7 +60,7 @@ function stableSelector(el) {
   const tag = el.tagName.toLowerCase();
   for (const a of ['aria-label', 'name', 'title', 'alt', 'placeholder']) {
     const v = el.getAttribute(a);
-    if (v && v.length <= 80) { const sel = `${tag}[${a}="${CSS.escape(v)}"]`; if (unique(sel)) return sel; }
+    if (v && v.length <= 80) { const sel = `${tag}[${a}="${attr(v)}"]`; if (unique(sel)) return sel; }
   }
   const parts = [];
   for (let n = el; n && n.nodeType === 1 && n !== document.documentElement && parts.length < 6; n = n.parentElement) {
@@ -343,6 +346,8 @@ if (root) {
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
   // The ? itself: the help menu on a page with a guide, the form everywhere else.
   const guides = pageGuides({ root, credentials, headers: extraHeaders, report: preset => open(preset) });
+  // #hb-record on the address: an admin writes a guide by doing the task (client/recorder.js).
+  guideRecorder({ root, selectorOf: stableSelector, textOf, ours });
   root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
