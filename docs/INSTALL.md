@@ -42,6 +42,16 @@ Content-Security-Policy where the widget needs it. Code: `injector/worker.js`.
 A policy that uses `'strict-dynamic'` ignores host allowlists: add the snippet to your layout with
 your nonce instead of using the injector.
 
+## Show a guide on your docs site
+
+List the docs site under **Sites that may send feedback**, then put this where a guide's steps should
+appear. It shows the same steps people see under the ? button.
+
+```html
+<div data-heardback-guide="/projects/"></div>
+<script src="https://feedback.example.com/guide-embed.js" async></script>
+```
+
 ## Content-Security-Policy
 
 With a strict policy, allow your Heardback address in `script-src`, `style-src`, `connect-src` and

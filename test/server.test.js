@@ -372,7 +372,10 @@ test('page guides: the guide for a page, counts, edits and scope', async () => {
   await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/*', title: 'Export a list', steps: 'Press **Export**. | #export\nPick a format.' }), 'admin@example.com');
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.version, 1);
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.auto, false);
-  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/:id/', title: 'Export a list', steps: 'Press **Export**.' }), 'admin@example.com');
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/*', title: 'Export a list.', steps: 'Press **Export**. | #export\nPick a format.' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/')).json.guide.version, 1, 'a typo fix without "Show it again" keeps the version');
+  await s.saveGuide(ctx, form({ action: 'save', was: '/projects/*', page: '/projects/:id/', title: 'Export a list', steps: 'Press **Export**. | Pick Yes or No', again: '1' }), 'admin@example.com');
+  assert.equal((await s.guideFor(ctx, '/projects/7/')).json.guide.steps[0].target, '', 'a sentence after " | " stays text');
   assert.equal((await s.guideFor(ctx, '/projects/')).json.guide, null);
   assert.equal((await s.guideFor(ctx, '/projects/7/')).json.guide.version, 2);
   assert.equal((await s.adminGuides(ctx)).guides[0].counts.yes, 2);
@@ -387,8 +390,65 @@ test('page guides: the guide for a page, counts, edits and scope', async () => {
   await s.countView(ctx, ana, '/projects/3/');
   assert.deepEqual((await s.adminGuides(ctx)).next.map(n => n.path), ['/billing/']);
 
-  await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/' }), 'admin@example.com');
+  assert.match((await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/' }), 'admin@example.com')).redirect, /e=sure/);
+  await s.saveGuide(ctx, form({ action: 'delete', page: '/projects/:id/', sure: '1' }), 'admin@example.com');
   assert.equal((await s.adminGuides(ctx)).guides.length, 0);
   assert.equal((await s.guideEvent(ctx, { page: '/projects/:id/', kind: 'open' })).status, 404);
   assert.equal((await s.guideFor({ ...ctx, config: { ...ctx.config, FEEDBACK_GUIDES_ENABLED: 'false' } }, '/projects/')).json.guide, null);
+});
+
+test('guides file: sync replaces file guides, keeps page-written ones, file wins a page, broken steps counted', async () => {
+  const form = o => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; };
+  await s.saveGuide(ctx, form({ action: 'save', page: '/mine/', title: 'Mine', steps: 'Hand written.' }), 'admin@example.com');
+  await s.saveGuide(ctx, form({ action: 'save', page: '/b/', title: 'Old B', steps: 'Old.' }), 'admin@example.com');
+  let r = await s.syncGuides(ctx, '## /a/ | A\n1. One | #one\n2. Two | #two\n\n## /b/ | B\n1. New.');
+  assert.deepEqual([r.ok, r.added, r.updated, r.removed, r.kept], [true, 1, 1, 0, 0]);
+  const b = (await s.guideFor(ctx, '/b/')).json.guide;
+  assert.equal(b.title, 'B'); assert.equal(b.version, 2);
+  // File guides are read-only on the Guides page.
+  assert.match((await s.saveGuide(ctx, form({ action: 'save', was: '/a/', page: '/a/', title: 'X', steps: 'Y' }), 'admin@example.com')).redirect, /e=file/);
+  assert.match((await s.saveGuide(ctx, form({ action: 'delete', page: '/a/' }), 'admin@example.com')).redirect, /e=file/);
+  // Same file: nothing changes. Shorter file: its old guides go, page-written ones stay.
+  r = await s.syncGuides(ctx, '## /a/ | A\n1. One | #one\n2. Two | #two\n\n## /b/ | B\n1. New.');
+  assert.deepEqual([r.added, r.updated, r.removed, r.kept], [0, 0, 0, 2]);
+  r = await s.syncGuides(ctx, '## /a/ | A\n1. One | #one\n2. Two | #two');
+  assert.equal(r.removed, 1);
+  assert.deepEqual((await s.adminGuides(ctx)).guides.map(g => [g.page, g.source]), [['/a/', 'file'], ['/mine/', 'admin']]);
+  assert.equal((await s.syncGuides(ctx, '{ bad json')).ok, false);
+  assert.equal((await s.guideFor(ctx, '/mine/')).json.guide.title, 'Mine');
+
+  // Exact lookup, for a docs page.
+  await s.syncGuides(ctx, '## /a/ | A\n1. One | #one\n2. Two | #two\n## /settings/* | S\n1. Open it.');
+  assert.equal((await s.guideFor(ctx, '/settings/*', { exact: true })).json.guide.title, 'S');
+  assert.equal((await s.guideFor(ctx, '/settings/x/', { exact: true })).json.guide, null);
+
+  // Show me misses, per step.
+  for (let i = 0; i < 3; i++) assert.equal((await s.guideEvent(ctx, { page: '/a/', kind: 'miss2' })).count, i + 1);
+  assert.deepEqual((await s.adminGuides(ctx)).guides.find(g => g.page === '/a/').broken, [{ step: 2, n: 3 }]);
+
+  // pullGuides: https only, and the fetched text goes through the same sync.
+  assert.equal((await s.pullGuides(ctx, 'http://docs.example.com/g.md')).ok, false);
+  const real = globalThis.fetch;
+  globalThis.fetch = async () => new Response('## /c/ | C\n1. See.');
+  try { assert.equal((await s.pullGuides(ctx, 'https://docs.example.com/g.md')).added, 1); } finally { globalThis.fetch = real; }
+});
+
+test('guide reports: a No from a guide is pinned to it, and Tell them it\'s fixed closes and notifies', async () => {
+  const form = o => { const f = new FormData(); for (const [k, v] of Object.entries(o)) f.append(k, v); return f; };
+  await s.saveGuide(ctx, form({ action: 'save', page: '/pin/', title: 'Pin guide', steps: 'Press **Go**. | @go' }), 'admin@example.com');
+  const who = await v(ana);
+  const out = await s.takeReport(ctx, sendReq({ kind: 'question', comment: 'Pin guide, step 1: where is Go?', page: '/pin/', guide: '/pin/', guide_step: '1' }), who);
+  const loose = await s.takeReport(ctx, sendReq({ kind: 'question', comment: 'Not a guide', page: '/pin/', guide: '/nope/' }), who);
+  const r = await ctx.db.first('SELECT tags FROM feedback WHERE id = ?', [out.json.id]);
+  assert.equal(r.tags, 'guide');
+  assert.equal((await ctx.db.first('SELECT tags FROM feedback WHERE id = ?', [loose.json.id])).tags, null);
+  const g = (await s.adminGuides(ctx)).guides.find(x => x.page === '/pin/');
+  assert.deepEqual(g.reports.map(x => [x.id, x.step]), [[out.json.id, 1]]);
+  const told = await s.saveGuide(ctx, form({ action: 'tell', page: '/pin/' }), 'admin@example.com');
+  assert.match(told.redirect, /told=1/);
+  const after = await ctx.db.first('SELECT status, change_note, change_link FROM feedback WHERE id = ?', [out.json.id]);
+  assert.equal(after.status, 'fixed');
+  assert.match(after.change_note, /Pin guide/);
+  assert.equal(after.change_link, '/pin/');
+  assert.equal((await s.adminGuides(ctx)).guides.find(x => x.page === '/pin/').reports.length, 0);
 });

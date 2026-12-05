@@ -38,11 +38,12 @@
 .fb-result.warn { color: var(--warn); }
 
 /* page guides: the ? menu, the guide panel, and the mark on the page's own element (Show me) */
-.fb-menu { position: fixed; right: 20px; bottom: 76px; z-index: 61; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-lg); }
+.fb-menu { position: fixed; right: 20px; bottom: 76px; z-index: 62; display: flex; flex-direction: column; min-width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--shadow-lg); }
 .fb-menu button { display: block; width: 100%; padding: 9px 12px; border: 0; border-radius: var(--r-md); background: none; color: var(--text); font: 500 .875rem/1.3 var(--font); text-align: left; cursor: pointer; }
 .fb-menu button:hover, .fb-menu button:focus-visible { background: var(--tint); color: var(--tint-ink); outline: none; }
 .fb-guide { position: fixed; right: 20px; bottom: 80px; z-index: 61; display: flex; flex-direction: column; gap: 10px; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 112px); overflow-y: auto; padding: 14px 16px 16px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font-size: .875rem; }
 .fb-menu[hidden], .fb-guide[hidden], .fb-guide [hidden] { display: none; }
+.fb-vote [aria-disabled="true"] { opacity: .55; cursor: default; }
 .fb-guide header, .fb-guide footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fb-guide footer { justify-content: flex-start; }
 .fb-guide h2 { margin: 0; font-size: 1rem; outline: none; }
@@ -50,6 +51,7 @@
 .fb-steps li { padding: 2px 6px; border-radius: var(--r-sm); }
 .fb-steps li.fb-now { background: var(--tint); color: var(--tint-ink); font-weight: 600; }
 .fb-steps li.fb-done { color: var(--muted); }
+.fb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .fb-step-count { margin: 0; color: var(--muted); font-size: .8125rem; }
 .fb-vote { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; padding-top: 8px; border-top: 1px solid var(--border); color: var(--muted); font-size: .8125rem; }
 .fb-spot { outline: 3px solid var(--primary, #2563eb) !important; outline-offset: 3px !important; border-radius: 4px; box-shadow: 0 0 0 8px rgb(37 99 235 / .18) !important; animation: fb-spot 1.6s ease-in-out infinite; }
@@ -97,5 +99,7 @@
 .road-card h3 { margin: 0 0 6px; font-size: .9375rem; color: var(--text); }
 .road-card p { margin: 0; color: var(--text-2); font-size: .875rem; }
 
-@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-menu, .fb-guide { right: 14px; bottom: 68px; } .fb-strip a:first-of-type { margin-left: 0; } }
+@media (max-width: 640px) { .fb-fab { right: 14px; bottom: 14px; width: 44px; height: 44px; } .fb-menu, .fb-guide { right: 14px; bottom: 68px; }
+  .fb-guide.fb-walking .fb-steps li:not(.fb-now) { display: none; } .fb-guide.fb-walking { max-height: 45vh; }
+  .fb-guide .btn-small, .fb-menu button { min-height: 40px; min-width: 44px; } .fb-strip a:first-of-type { margin-left: 0; } }
 @media print { .fb-fab, .fb-strip, .fb-dialog, .fb-pick-box, .fb-pick-hint, .fb-menu, .fb-guide { display: none !important; } .fb-spot { outline: 0 !important; box-shadow: none !important; } }

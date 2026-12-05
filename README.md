@@ -35,6 +35,8 @@ email in the Outbox. Nothing is emailed for real, and each sandbox is deleted af
 - **Page guides**: write a short how-to for any page, and the same ? button offers "Help for this
   page": numbered steps, a **Show me** walk-through that highlights each button or field in turn and
   moves on when it is used, an automatic first-visit open, and "Did this help?" counts per guide.
+  Keep guides in one Markdown file with your docs: Heardback syncs it, docs pages can show the same
+  steps, and steps that stop matching the page are reported.
 - **Review links**: show the widget only to admins and people with a link, for client sign-off.
 - **Known issues and Roadmap**: public pages so people do not report the same thing twice, and a
   roadmap where shipping an item notifies everyone linked to it.

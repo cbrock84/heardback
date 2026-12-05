@@ -153,3 +153,69 @@ test('page guides: pages, steps and which guide covers a path', () => {
   assert.equal(c.pickGuide(g, '/billing/'), null);
   assert.ok(c.isGuideEvent('show') && !c.isGuideEvent('toString'));
 });
+
+test('guides file: Markdown and JSON', () => {
+  const md = `# Help for our app
+Intro text that is ignored.
+
+## /projects/ | Export a project list
+Readers see this paragraph; Heardback ignores it.
+
+1. Open **Projects**. | a[href="/projects/"]
+2. Press **Export**. | [data-guide="export"]
+
+\`\`\`
+1. Not a step: inside a code block
+\`\`\`
+
+## /settings/* | Change your settings
+auto: no
+- Open **Settings**. | #user-menu
+
+## /broken/ | No steps here
+
+## Not a guide heading
+1. Ignored step
+
+## /projects/ | Same page twice
+1. Skipped
+`;
+  const r = c.parseGuideFile(md);
+  assert.equal(r.skipped, 2);
+  assert.deepEqual(r.guides, [
+    { page: '/projects/', title: 'Export a project list', steps: [{ text: 'Open **Projects**.', target: 'a[href="/projects/"]' }, { text: 'Press **Export**.', target: '[data-guide="export"]' }], auto: true },
+    { page: '/settings/*', title: 'Change your settings', steps: [{ text: 'Open **Settings**.', target: '#user-menu' }], auto: false },
+  ]);
+  const j = c.parseGuideFile(JSON.stringify({ guides: [{ page: '/a/', title: 'A', steps: ['One | #one', { text: 'Two', target: '' }], auto: false }, { page: 'bad', title: 'x', steps: ['y'] }] }));
+  assert.deepEqual(j.guides, [{ page: '/a/', title: 'A', steps: [{ text: 'One', target: '#one' }, { text: 'Two', target: '' }], auto: false }]);
+  assert.equal(j.skipped, 1);
+  assert.match(c.parseGuideFile('{ nope').error, /JSON/);
+  assert.ok(c.isGuideEvent('miss12') && !c.isGuideEvent('miss13') && !c.isGuideEvent('miss0'));
+});
+
+test('guides file: long headings parse quickly, "[" Markdown is not JSON, loose auto and steps values', async () => {
+  const { parseGuideFile, pickGuide } = await import('../server/feedback-core.js');
+  const t = Date.now();
+  parseGuideFile('## /x' + ' '.repeat(8000) + '!');
+  parseGuideFile(('## /x | ' + ' '.repeat(400) + 'x' + ' '.repeat(400) + ' !\n').repeat(200));
+  assert.ok(Date.now() - t < 500);
+  assert.equal(parseGuideFile('[![badge](x)](y)\n\n## /a/ | A ##\n1. Go | #go').guides[0].title, 'A');
+  assert.equal(parseGuideFile('{"guides":[]}').emptyOk, true);
+  assert.equal(parseGuideFile('<html>Sign in').emptyOk, false);
+  const j = parseGuideFile('[{"page":"/a/","title":"A","steps":["x"],"auto":"off"},{"page":"/b/","title":"B","steps":{"a":1}}]');
+  assert.equal(j.guides.length, 1);
+  assert.equal(j.guides[0].auto, false);
+  const g = [{ page: '/settings/*' }, { page: '/projects/' }, { page: '/p/:id' }];
+  assert.equal(pickGuide(g, '/settings')?.page, '/settings/*');
+  assert.equal(pickGuide(g, '/projects')?.page, '/projects/');
+  assert.equal(pickGuide(g, '/p/12/')?.page, '/p/:id');
+  assert.equal(pickGuide(g, '/other'), null);
+});
+
+test('guide steps: "@key" is short for [data-guide="key"], and reads back as "@key"', () => {
+  const steps = c.cleanGuideSteps('Press **Export**. | @export\nPick one. | @bad key\nThen this. | #x');
+  assert.equal(steps[0].target, '[data-guide="export"]');
+  assert.equal(steps[1].target, '');
+  assert.equal(c.guideStepsText(steps).split('\n')[0], 'Press **Export**. | @export');
+  assert.equal(c.parseGuideFile('## /a/ | A\n1. Go | @go').guides[0].steps[0].target, '[data-guide="go"]');
+});

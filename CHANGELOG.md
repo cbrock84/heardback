@@ -16,8 +16,38 @@
   the Guides page with the busiest pages that have no guide yet.
 - Single-page apps: the widget looks for the page's guide again after each route change.
 - Demo sandboxes start with a guide for the sample page.
-- `client/guides.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
-  `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), section 28 of the guide.
+
+### Added (guides from your docs)
+- Guides file: write guides in one Markdown or JSON file next to your docs. Heardback reads it from an
+  https address every hour and on Sync now, or your docs repo's CI pushes it (`PUT /api/feedback/guides`
+  with the review token). File guides are read-only on the Guides page and replace their old copies.
+- Docs embed: `<div data-heardback-guide="/projects/">` plus `/guide-embed.js` shows a guide's steps on a
+  docs page, so the article and the in-app help never drift.
+- Drift report: when Show me cannot find a step on the page, the step is counted under Broken steps on
+  the Guides page, and the third miss in a day posts to the webhook.
+- `client/guides.js`, `app/guides-sync.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
+  `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), `FEEDBACK_GUIDES_URL`, section 28 of the guide.
+
+### Added (guides that learn)
+- `| @key` in a step means `[data-guide="key"]`, a key kept on the element for guides, and the element
+  picker prefers `data-guide`, so guides survive redesigns.
+- A No answer or "This step is wrong" opens the feedback form pinned to the guide and step. The Guides
+  page lists open pinned reports, and Tell them it's fixed closes them with the usual notice. New table
+  `feedback_guide_reports` (in `upgrade-2.2.sql`).
+
+### Hardened after review
+- Guides file: headings parse in linear time (a long line could stall the server), Markdown that starts
+  with `[` is no longer read as JSON, a file with no guides keeps the current ones, removed guides take
+  their counts with them, and saves use upserts so overlapping syncs cannot half-apply.
+- `pullGuides()` refuses redirects, private and local hosts, and stops reading at 256 KB.
+- The webhook alert names the stored guide page, never request text; `missN` is accepted only for a real
+  step with a selector; `GET /embed/guide` is rate-limited; a pushed file over 256 KB is refused early.
+- Show me: a text field moves on when it is changed, not clicked; a hidden or late-drawing part is
+  watched for instead of reported as broken; a walkthrough carries on across a marked link; on a phone
+  the panel shows only the current step and scrolls the part to the top; the menu is never behind the
+  panel; opening by itself takes no focus and waits for the page's modal dialogs; Esc works anywhere.
+- Guides page: "Show it again" decides whether an edit reopens the guide for everyone; delete asks for a
+  tick; "Open this page" link; Opened splits menu opens from first-visit opens; "Broken steps".
 
 ### Changed
 - The ? button carries `data-fb-fab` instead of `data-fb-open`; the menu's Send feedback item and any

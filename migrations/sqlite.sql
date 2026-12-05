@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
   steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
   auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
   version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  source     TEXT NOT NULL DEFAULT 'admin',      -- 'admin': written on the Guides page; 'file': from the guides file (read-only here)
   updated_by TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (scope, page)
@@ -100,10 +101,17 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
 CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
   scope TEXT NOT NULL DEFAULT '',
   page  TEXT NOT NULL,
-  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no, or miss1..miss12 (step not found)
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)
+);
+
+CREATE TABLE IF NOT EXISTS feedback_guide_reports ( -- reports sent from a guide (a No vote or "This step is wrong")
+  feedback_id INTEGER NOT NULL PRIMARY KEY,         -- feedback.id
+  scope       TEXT NOT NULL DEFAULT '',
+  page        TEXT NOT NULL,                      -- the guide's page, so "Tell them it's fixed" finds them
+  step        INTEGER                             -- 1-12, or empty for the guide as a whole
 );
 
 CREATE TABLE IF NOT EXISTS feedback_errors (     -- optional: when the host has no error log

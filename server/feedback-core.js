@@ -111,7 +111,8 @@ export function cleanSteps(raw) {
 
 /** What the widget reports about a guide, counted per day: opened from the menu, opened by itself on a first visit, Show me, finished, and Did this help. */
 export const GUIDE_EVENTS = { open: 'Opened', auto: 'Opened by itself', show: 'Show me', done: 'Finished', yes: 'Helped', no: 'Did not help' };
-export const isGuideEvent = v => typeof v === 'string' && Object.hasOwn(GUIDE_EVENTS, v);
+/** Also "miss1" to "miss12": Show me could not find that step's part of the page (a broken selector or a redesign). */
+export const isGuideEvent = v => typeof v === 'string' && (Object.hasOwn(GUIDE_EVENTS, v) || /^miss([1-9]|1[0-2])$/.test(v));
 
 /**
  * A guide's page: a path on the site, without the query. ":id" stands for any number or UUID, as in
@@ -137,21 +138,74 @@ export function cleanGuideSteps(raw) {
     let text = '', target = '';
     if (x && typeof x === 'object') ({ text = '', target = '' } = x);
     else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
+    // "Pick Yes | No in the box" is a sentence, not a selector: words with spaces and no # . [ > : stay text.
+    if (/\s/.test(String(target).trim()) && !/[#.[\]>:=]/.test(target)) { text = `${text} | ${target}`; target = ''; }
+    // "@export" is short for [data-guide="export"]: a key the app keeps on that element for guides.
+    const key = String(target).trim().match(/^@([A-Za-z0-9_-]{1,80})$/);
+    if (key) target = `[data-guide="${key[1]}"]`;
     return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
   }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
 }
 
 /** Steps back to the one-per-line text the admin form edits. */
-export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target.replace(/^\[data-guide="([A-Za-z0-9_-]{1,80})"\]$/, '@$1')}` : st.text)).join('\n');
+
+/**
+ * A guides file: the one place guides are written when they live with your docs. Either JSON
+ * ({ "guides": [{ "page", "title", "steps", "auto" }] } or the bare array) or Markdown, where each
+ * guide starts with a heading "## /page/ | Title", its numbered or bulleted lines are the steps
+ * ("Press **Export**. | #export"), an "auto: no" line keeps it in the menu only, and any other text
+ * (the article itself) is ignored. Returns { guides, skipped }: at most 200 valid guides, one per page.
+ */
+export function parseGuideFile(text) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  let list = null, json = false;
+  if (/^\s*[[{]/.test(raw)) {
+    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; json = true; }
+    catch { if (/^\s*\{/.test(raw)) return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
+  }
+  if (!list) {
+    list = [];
+    let cur = null, fence = false;
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.length > 1000) continue;
+      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+      if (fence) continue;
+      const h = line.match(/^#{1,6}\s+(\/\S*)(.*)$/);
+      if (h) {
+        const rest = h[2].replace(/#+\s*$/, '').trim();
+        cur = { page: h[1], title: rest.startsWith('|') ? rest.slice(1).trim() : '', steps: [], auto: true };
+        list.push(cur); continue;
+      }
+      if (/^#{1,6}\s/.test(line)) { cur = null; continue; }
+      if (!cur) continue;
+      const a = line.match(/^\s*auto:\s*(yes|no|true|false|on|off)\s*$/i);
+      if (a) { cur.auto = /^(yes|true|on)$/i.test(a[1]); continue; }
+      const st = line.match(/^\s*(?:\d+[.)]|[-*+])\s+(.+)$/);
+      if (st) cur.steps.push(st[1]);
+    }
+  }
+  const out = new Map();
+  let skipped = 0;
+  for (const g of list) {
+    const okSteps = Array.isArray(g?.steps) || typeof g?.steps === 'string';
+    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = okSteps ? cleanGuideSteps(g.steps) : [];
+    if (!page || !title || !steps.length || out.has(page) || out.size >= LIMITS.GUIDES) { skipped++; continue; }
+    out.set(page, { page, title, steps, auto: !/^(false|0|no|off)$/i.test(String(g.auto ?? true)) });
+  }
+  return { guides: [...out.values()], skipped, emptyOk: json && !list.length };
+}
 
 /** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
 export function pickGuide(guides, path) {
-  const p = String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/';
-  const shape = viewShape(p);
+  const slash = x => (x.endsWith('/') ? x : x + '/');
+  const p = slash(String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/');
+  const shape = slash(viewShape(p.length > 1 ? p.slice(0, -1) : p));
   let best = null;
   for (const g of guides || []) {
-    if (g.page === p) return g;
-    if (g.page === shape) best = best && !best.page.endsWith('*') ? best : g;
+    const gp = g.page.endsWith('*') ? g.page : slash(g.page);
+    if (gp === p) return g;
+    if (gp === shape) best = best && !best.page.endsWith('*') ? best : g;
     else if (g.page.endsWith('*') && (p.startsWith(g.page.slice(0, -1)) || shape.startsWith(g.page.slice(0, -1)))
       && (!best || (best.page.endsWith('*') && g.page.length > best.page.length))) best = g;
   }

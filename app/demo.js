@@ -88,6 +88,7 @@ export async function wipeDemo(db, files, maxAgeMinutes = 60, { batch = 90, maxB
     await db.run(`DELETE FROM hb_settings WHERE scope IN (${qs})`, orgs);
     await db.run(`DELETE FROM feedback_guides WHERE scope IN (${qs})`, orgs);
     await db.run(`DELETE FROM feedback_guide_events WHERE scope IN (${qs})`, orgs);
+    await db.run(`DELETE FROM feedback_guide_reports WHERE scope IN (${qs})`, orgs);
     await db.run(`DELETE FROM feedback_views WHERE email IN (${qs})`, emails);
     await db.run(`DELETE FROM feedback_strip_hidden WHERE email IN (${qs})`, emails);
     await db.run(`DELETE FROM hb_visitors WHERE id IN (${qs})`, ids);
