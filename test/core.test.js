@@ -127,3 +127,29 @@ test('injector: CSP gets the Heardback origin where the widget needs it', async 
     "default-src 'self' https://fb.example.com; img-src 'self' https://fb.example.com data: blob:; frame-ancestors 'none'");
   assert.equal(allowInCsp('', 'https://fb.example.com'), '');
 });
+
+test('page guides: pages, steps and which guide covers a path', () => {
+  assert.equal(c.cleanGuidePage('/projects/'), '/projects/');
+  assert.equal(c.cleanGuidePage(' https://app.example.com/settings/*?tab=1 '), '/settings/*');
+  assert.equal(c.cleanGuidePage('/projects/:id/'), '/projects/:id/');
+  for (const bad of ['projects', '//evil.example', '/\\evil', '/a b', '/a*b', '/<x>', '']) assert.equal(c.cleanGuidePage(bad), null, bad);
+
+  const steps = c.cleanGuideSteps('1. Press **Export**. | button[aria-label="Export"]\n\n2) Pick a format.\nUse a | b in words | #go');
+  assert.deepEqual(steps, [
+    { text: 'Press **Export**.', target: 'button[aria-label="Export"]' },
+    { text: 'Pick a format.', target: '' },
+    { text: 'Use a | b in words', target: '#go' },
+  ]);
+  assert.equal(c.cleanGuideSteps(Array.from({ length: 20 }, (_, i) => `Step ${i}`)).length, 12);
+  assert.equal(c.cleanGuideSteps([{ text: 'x'.repeat(500), target: 'y'.repeat(500) }])[0].text.length, 240);
+  assert.equal(c.guideStepsText(steps), 'Press **Export**. | button[aria-label="Export"]\nPick a format.\nUse a | b in words | #go');
+
+  const g = ['/projects/', '/projects/:id/', '/projects/*', '/projects/12/edit/*', '/settings/*'].map(page => ({ page }));
+  assert.equal(c.pickGuide(g, '/projects/').page, '/projects/');
+  assert.equal(c.pickGuide(g, '/projects/12/').page, '/projects/:id/');
+  assert.equal(c.pickGuide(g, '/projects/12/edit/name').page, '/projects/12/edit/*');
+  assert.equal(c.pickGuide(g, '/projects/new/').page, '/projects/*');
+  assert.equal(c.pickGuide(g, '/settings/?tab=email#x').page, '/settings/*');
+  assert.equal(c.pickGuide(g, '/billing/'), null);
+  assert.ok(c.isGuideEvent('show') && !c.isGuideEvent('toString'));
+});

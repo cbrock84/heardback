@@ -32,6 +32,9 @@ email in the Outbox. Nothing is emailed for real, and each sandbox is deleted af
   sign-off, support address and footer, with a live email preview and a "Send me a test" button.
 - **Webhook**: each new report is POSTed as JSON with a `text` line, so a Slack or Teams incoming
   webhook works as is.
+- **Page guides**: write a short how-to for any page, and the same ? button offers "Help for this
+  page": numbered steps, a **Show me** walk-through that highlights each button or field in turn and
+  moves on when it is used, an automatic first-visit open, and "Did this help?" counts per guide.
 - **Review links**: show the widget only to admins and people with a link, for client sign-off.
 - **Known issues and Roadmap**: public pages so people do not report the same thing twice, and a
   roadmap where shipping an item notifies everyone linked to it.
@@ -97,10 +100,10 @@ coding agent and port it to your stack.
 
 ```
 app/         standalone app: router, pages, demo sandbox, Node and Cloudflare entry points
-client/      widget (feedback.js, widget.html, feedback.css)
+client/      widget (feedback.js, guides.js, widget.html, feedback.css)
 injector/    Cloudflare Worker that adds the snippet to every page of a site
 server/      feedback-core.js (pure helpers), feedback-server.js (handlers)
-migrations/  sqlite.sql, postgres.sql, upgrade-2.1.sql, app.sql (standalone app only)
+migrations/  sqlite.sql, postgres.sql, upgrade-2.1.sql, upgrade-2.2.sql, app.sql (standalone app only)
 routine/     feedback-cli.sh, review-prompt.md (optional scheduled review)
 examples/    SQLite and Postgres db adapters
 docs/        GUIDE.md: behavior, endpoints, security rules, install checklist, acceptance tests
@@ -110,11 +113,12 @@ test/        node:test suites (SQLite and Postgres)
 ## Embed it in your app
 
 1. Run the migration for your database (`migrations/sqlite.sql` or `migrations/postgres.sql`). Upgrading
-   from 2.0: run `migrations/upgrade-2.1.sql`.
+   from 2.0: run `migrations/upgrade-2.1.sql`, then `migrations/upgrade-2.2.sql`. From 2.1: run
+   `migrations/upgrade-2.2.sql`.
 2. Build a `ctx` object from your app's database, file storage, auth, email and error log. See
    `examples/` and section 3 of the guide.
 3. Route the endpoints in section 7 of the guide to the handlers in `server/feedback-server.js`.
-4. Add `client/widget.html`, `client/feedback.css` and `client/feedback.js` to your layout, and set
+4. Add `client/widget.html`, `client/feedback.css`, `client/feedback.js` and `client/guides.js` to your layout, and set
    the host settings at the top of `feedback.js`.
 5. Schedule `sweep()` hourly and `purgeRetention()` daily.
 6. Walk the install checklist (section 22) and the acceptance tests (section 23).

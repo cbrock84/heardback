@@ -1,7 +1,7 @@
 // Admin screens: a dashboard shell (sidebar, top bar), overview, board, reports list with bulk
 // edits, report detail, roadmap, and settings (branding, email, webhook). Field help lives in
 // "i" hovers, not under the fields. Every value is escaped; no inline scripts or styles.
-import { KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES } from '../server/feedback-core.js';
+import { KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, guideStepsText } from '../server/feedback-core.js';
 import { esc } from './pages.js';
 import { FIELDS } from './settings.js';
 
@@ -20,6 +20,7 @@ const ICON = {
   board: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="13" rx="1"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
   roadmap: '<path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/>',
+  guides: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.2a2.5 2.5 0 1 1 3.4 2.3c-.6.3-1 .9-1 1.6v.4M12 17h.01"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   outbox: '<path d="M4 4h16v16H4z"/><path d="m4 7 8 6 8-6"/>',
   app: '<path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/>',
@@ -38,7 +39,7 @@ const prio = p => (p ? `<span class="prio prio-${esc(p)}" title="${esc(PRIORITIE
 const tags = t => (t || []).map(x => `<span class="tag">${esc(x)}</span>`).join('');
 
 export function shell(o) {
-  const nav = [['overview', '/admin/', 'Overview'], ['board', '/admin/feedback/board/', 'Board'], ['list', '/admin/feedback/', 'Reports'], ['roadmap', '/admin/roadmap/', 'Roadmap'], ['settings', '/admin/settings/', 'Settings']];
+  const nav = [['overview', '/admin/', 'Overview'], ['board', '/admin/feedback/board/', 'Board'], ['list', '/admin/feedback/', 'Reports'], ['roadmap', '/admin/roadmap/', 'Roadmap'], ['guides', '/admin/guides/', 'Guides'], ['settings', '/admin/settings/', 'Settings']];
   if (o.demo) nav.push(['outbox', '/outbox/', 'Outbox']);
   const b = o.brand;
   const logo = b.logo_key ? `<img src="/brand/logo?v=${esc(b.logo_v)}" alt="" class="logo">` : `<span class="mark" aria-hidden="true">${esc(b.brand_name.charAt(0).toUpperCase())}</span>`;
@@ -177,6 +178,34 @@ export function roadmapAdminPage(items, o) {
 ${o.roadmapWrites && b !== 'shipped' ? `<form method="post" class="row"><input type="hidden" name="action" value="ship"><input type="hidden" name="item" value="${Number(i.id)}"><input name="note" placeholder="What shipped" aria-label="What shipped"><button class="btn sm">Ship</button></form>` : ''}</article>`).join('') || '<p class="col-empty">Nothing here</p>'}</section>`).join('')}</div>
 ${o.roadmapWrites ? `<form method="post" class="card narrow"><div class="card-h"><h2>New item</h2></div><input type="hidden" name="action" value="add">${field('Title', '', '<input name="title" required maxlength="140">')}${field('Description', 'Shown on the public roadmap.', '<textarea name="description" rows="2" maxlength="600"></textarea>')}
 ${field('Bucket', '', `<select name="bucket">${Object.entries(BUCKETS).filter(([b]) => b !== 'shipped').map(([b, t]) => `<option value="${b}">${t}</option>`).join('')}</select>`)}<button class="btn">Add item</button></form>` : ''}`;
+}
+
+// ---- Guides ----
+
+/** Page guides: each guide with its last 30 days, the form to add or edit one, and the busiest pages without one. */
+export function guidesPage(d, o) {
+  const q = o.query, g = d.edit;
+  const fresh = q.get('new') || '';
+  const err = { page: 'Give the page as a path that starts with /, like /projects/ or /settings/*.', steps: 'Give the guide a title and at least one step.', taken: 'Another guide already covers that page.', full: 'That is the most guides this app can hold. Delete one first.' }[q.get('e')];
+  const helped = c => (c.yes + c.no ? `${Math.round((100 * c.yes) / (c.yes + c.no))}%` : '–');
+  const rows = d.guides.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Page</th><th>Guide</th><th>Steps</th><th>Opened ${info('From the menu, plus the times it opened by itself on a first visit.')}</th><th>Show me</th><th>Finished</th><th>Helped ${info('Share of Yes answers to "Did this help?"')}</th><th></th></tr></thead><tbody>${d.guides.map(x =>
+    `<tr${g && g.page === x.page ? ' aria-current="true"' : ''}><td class="path">${esc(x.page)}</td><td>${esc(x.title)}${x.auto ? '' : ' <span class="tag">Menu only</span>'}</td><td>${x.steps.length}</td><td>${x.counts.open + x.counts.auto}</td><td>${x.counts.show}</td><td>${x.counts.done}</td><td>${helped(x.counts)}</td>
+<td><a class="btn ghost sm" href="/admin/guides/?page=${encodeURIComponent(x.page)}#guide">Edit</a></td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="empty"><p>No guides yet. Write the first one for your busiest page.</p></div>';
+  const next = d.next.length ? `<section class="card"><div class="card-h"><h2>Busiest pages without a guide ${info('From usage counts, last 30 days. Admin pages are left out.')}</h2></div><ul class="states">${d.next.map(n =>
+    `<li><a href="/admin/guides/?new=${encodeURIComponent(n.path)}#guide"><span class="path">${esc(n.path)}</span><span class="n">${n.views} views · ${n.people} people</span></a></li>`).join('')}</ul></section>` : '';
+  return `${o.on ? '' : '<div class="flash warn" role="status">Guides are off (FEEDBACK_GUIDES_ENABLED). People will not see them until it is turned back on.</div>'}${err ? `<div class="flash warn" role="alert">${esc(err)}</div>` : ''}
+<section class="card flush">${rows}</section>
+<div class="grid2">
+<form method="post" class="card" id="guide"><div class="card-h"><h2>${g ? 'Edit guide' : 'New guide'} ${info('A guide shows under the ? button on its page: numbered steps, and Show me, which marks each step\'s part of the page and moves on when it is used.')}</h2>${g ? '<a href="/admin/guides/#guide">New guide</a>' : ''}</div>
+<input type="hidden" name="action" value="save">${g ? `<input type="hidden" name="was" value="${esc(g.page)}">` : ''}
+${field('Page', 'A path on your site. Use :id for any number or id, as in usage counts (/projects/:id/), or end with * for every page under it (/settings/*). An exact page wins over a * page.', `<input name="page" required maxlength="200" value="${esc(g ? g.page : fresh)}" placeholder="/projects/">`)}
+${field('Title', 'What the guide helps with, in a few words.', `<input name="title" required maxlength="140" value="${esc(g?.title || '')}" placeholder="Export a project list">`)}
+${field('Steps', 'One step per line, up to 12. To mark part of the page for Show me, end the line with " | " and a CSS selector. A report\'s Element field (Point at it on the page) gives you one. Put **words** in bold.', `<textarea name="steps" rows="8" required class="mono" placeholder="Open the project you want. | [data-testid=&quot;projects&quot;]&#10;Press **Export**. | button[aria-label=&quot;Export&quot;]&#10;Pick **Spreadsheet** and press **Download**.">${esc(g ? guideStepsText(g.steps) : '')}</textarea>`)}
+<label class="check"><input type="checkbox" name="auto_open" value="1"${!g || g.auto ? ' checked' : ''}> Open by itself the first time someone visits the page ${info('Once per person, and once more after the guide changes.')}</label>
+<div class="actions"><button class="btn">Save guide</button>${g ? `<span class="muted">Last changed by ${esc(g.updated_by || '')} ${ago(g.updated_at)}</span>` : ''}</div></form>
+<div class="stack">${g ? `<form method="post" class="card"><div class="card-h"><h2>Delete this guide</h2></div><input type="hidden" name="action" value="delete"><input type="hidden" name="page" value="${esc(g.page)}"><p class="muted">Removes the guide and its counts.</p><button class="btn ghost">Delete guide</button></form>` : ''}${next}</div>
+</div>`;
 }
 
 // ---- Settings ----

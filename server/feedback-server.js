@@ -18,7 +18,7 @@
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -313,6 +313,7 @@ export async function sweep(ctx) {
 export async function purgeRetention(ctx) {
   if (!feedbackOn(ctx)) return { skipped: 'off' };
   const views = await ctx.db.run('DELETE FROM feedback_views WHERE day < ?', [daysAgo(LIMITS.VIEW_DAYS).slice(0, 10)]);
+  await ctx.db.run('DELETE FROM feedback_guide_events WHERE day < ?', [daysAgo(LIMITS.GUIDE_EVENT_DAYS).slice(0, 10)]).catch(() => {}); // before the 2.2 upgrade: no table yet
   const keepDays = num(ctx, 'FEEDBACK_SHOT_RETENTION_DAYS', LIMITS.SHOT_RETENTION_DAYS);
   let shots = 0;
   if (keepDays > 0) {
@@ -622,6 +623,90 @@ export async function routinePatch(ctx, id, body) {
   return { status: 200, json: { ok: true, notice } };
 }
 
+// ---- Page guides ----
+// Numbered steps for the page in front of you, behind the same ? button (client/guides.js). Admins
+// write them; the widget asks for the page's guide on load. On unless FEEDBACK_GUIDES_ENABLED is "false".
+
+export const guidesOn = ctx => feedbackOn(ctx) && !['false', '0', false].includes(ctx.config.FEEDBACK_GUIDES_ENABLED);
+const guideScope = ctx => String(ctx.scope?.orgId ?? '');
+const guideSteps = raw => { try { return cleanGuideSteps(JSON.parse(raw || '[]')); } catch { return []; } };
+const guideOut = r => (r ? { page: r.page, title: r.title, steps: guideSteps(r.steps), auto: Number(r.auto_open) === 1, version: Number(r.version) || 1 } : null);
+const GUIDE_COLS = 'page, title, steps, auto_open, version, updated_by, updated_at';
+
+/** GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null. */
+export async function guideFor(ctx, page) {
+  if (!guidesOn(ctx)) return { status: 200, json: { ok: true, guide: null } };
+  const path = cleanPage(String(page || '/')).split('?')[0] || '/';
+  const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page = ? OR page = ? OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
+    [guideScope(ctx), path, viewShape(path), '%*']);
+  return { status: 200, json: { ok: true, guide: guideOut(pickGuide(rows, path)) } };
+}
+
+/** POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide today. No person is stored. */
+export async function guideEvent(ctx, body) {
+  if (!guidesOn(ctx)) return { status: 404, json: { ok: false } };
+  const page = cleanGuidePage(body?.page), kind = body?.kind;
+  if (!page || !isGuideEvent(kind)) return { status: 422, json: { ok: false } };
+  if (!await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page])) return { status: 404, json: { ok: false } };
+  await ctx.db.run(`INSERT INTO feedback_guide_events (scope, page, kind, day, n) VALUES (?, ?, ?, ?, 1)
+    ON CONFLICT (scope, page, kind, day) DO UPDATE SET n = feedback_guide_events.n + 1`, [guideScope(ctx), page, kind, today()]);
+  return { status: 200, json: { ok: true } };
+}
+
+/**
+ * The admin Guides page: every guide with its last 30 days of opens, Show me, finished and Did this help,
+ * the guide being edited, and the most visited pages (usage counts, section 15) that no guide covers yet.
+ */
+export async function adminGuides(ctx, editPage = '') {
+  const since = daysAgo(30).slice(0, 10), sc = guideScope(ctx);
+  const [rows, events, visited] = await Promise.all([
+    ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? ORDER BY page LIMIT ${LIMITS.GUIDES}`, [sc]),
+    ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
+    ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
+  ]);
+  const counts = {};
+  for (const e of events) (counts[e.page] ||= Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])))[e.kind] = Number(e.n);
+  const guides = rows.map(r => ({ ...guideOut(r), updated_by: r.updated_by, updated_at: r.updated_at, counts: counts[r.page] || Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])) }));
+  const want = cleanGuidePage(editPage);
+  return {
+    guides, edit: want ? guides.find(g => g.page === want) || null : null,
+    next: visited.filter(v => !v.path.startsWith('/admin') && !pickGuide(guides, v.path)).slice(0, 10).map(v => ({ path: v.path, views: Number(v.views), people: Number(v.people) })),
+  };
+}
+
+/** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
+export async function saveGuide(ctx, f, adminEmail) {
+  const sc = guideScope(ctx);
+  if (f.get('action') === 'delete') {
+    const page = cleanGuidePage(f.get('page'));
+    if (page) {
+      await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+      await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
+    }
+    return { status: 303, redirect: '/admin/guides/?deleted=1' };
+  }
+  const page = cleanGuidePage(f.get('page')), title = str(f.get('title'), LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(f.get('steps'));
+  const was = cleanGuidePage(f.get('was')), auto = f.get('auto_open') ? 1 : 0;
+  const back = e => ({ status: 303, redirect: `/admin/guides/?e=${e}${was ? `&page=${encodeURIComponent(was)}` : ''}` });
+  if (!page) return back('page');
+  if (!title || !steps.length) return back('steps');
+  const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
+  if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
+  if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
+  const json = JSON.stringify(steps);
+  // A changed title or steps raise the version, so the guide opens by itself once more for people who saw the old one.
+  const version = old ? Number(old.version) + (old.title !== title || old.steps !== json ? 1 : 0) : 1;
+  if (old) {
+    await ctx.db.run('UPDATE feedback_guides SET page = ?, title = ?, steps = ?, auto_open = ?, version = ?, updated_by = ?, updated_at = ? WHERE scope = ? AND page = ?',
+      [page, title, json, auto, version, adminEmail, iso(), sc, was || page]);
+    if (was && was !== page) await ctx.db.run('UPDATE feedback_guide_events SET page = ? WHERE scope = ? AND page = ?', [page, sc, was]);
+  } else {
+    await ctx.db.run('INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [sc, page, title, json, auto, version, adminEmail, iso()]);
+  }
+  return { status: 303, redirect: `/admin/guides/?saved=1&page=${encodeURIComponent(page)}` };
+}
+
 // ---- Emails ----
 
 const ACCENT = ctx => ctx.config.EMAIL_ACCENT || '#1f2937';
@@ -672,4 +757,4 @@ export function newReportEmail(ctx, r) {
   };
 }
 
-export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS };
+export { KINDS, STATES, BUCKETS, PRIORITIES, LIMITS, GUIDE_EVENTS };

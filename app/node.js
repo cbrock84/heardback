@@ -26,6 +26,7 @@ for (const f of ['sqlite.sql', 'app.sql']) db.raw.exec(readFileSync(join(ROOT, '
 for (const stmt of statements(readFileSync(join(ROOT, 'migrations', 'upgrade-2.1.sql'), 'utf8'))) {
   try { db.raw.exec(stmt); } catch (e) { if (!/duplicate column|already exists/i.test(e.message)) throw e; }
 }
+db.raw.exec(readFileSync(join(ROOT, 'migrations', 'upgrade-2.2.sql'), 'utf8')); // page guides: CREATE ... IF NOT EXISTS
 
 /** Screenshots as files under DATA_DIR/files; keys never leave that folder. */
 const filesDir = join(DATA, 'files');
@@ -39,7 +40,7 @@ const files = {
 const email = webhookEmail(env);
 
 const TYPES = { js: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8', txt: 'text/plain; charset=utf-8' };
-const ASSETS = { 'feedback.js': 'client/feedback.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'admin.css': 'app/public/admin.css', 'admin.js': 'app/public/admin.js', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
+const ASSETS = { 'feedback.js': 'client/feedback.js', 'guides.js': 'client/guides.js', 'feedback.css': 'client/feedback.css', 'app.css': 'app/public/app.css', 'admin.css': 'app/public/admin.css', 'admin.js': 'app/public/admin.js', 'html-to-image.js': 'app/public/html-to-image.js', 'html-to-image.LICENSE.txt': 'app/public/html-to-image.LICENSE.txt' };
 const asset = async name => (ASSETS[name] ? { body: await readFile(join(ROOT, ASSETS[name])), type: TYPES[name.split('.').pop()] } : null);
 
 const config = appConfig(env);

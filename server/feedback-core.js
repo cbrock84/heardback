@@ -37,6 +37,10 @@ export const LIMITS = Object.freeze({
   TAG_CHARS: 24,
   SEARCH: 100,
   REVIEW_DAYS: 14,
+  GUIDE_PAGE: 200,
+  GUIDE_STEPS: 12,
+  GUIDES: 200,
+  GUIDE_EVENT_DAYS: 365,
 });
 
 export const isKind = v => typeof v === 'string' && Object.hasOwn(KINDS, v);
@@ -101,6 +105,57 @@ export function cleanGuideUrl(raw, allowedOrigins = []) {
 export function cleanSteps(raw) {
   const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split('\n') : [];
   return list.map(x => String(x).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS)).filter(Boolean).slice(0, LIMITS.STEPS);
+}
+
+// ---- Page guides ----
+
+/** What the widget reports about a guide, counted per day: opened from the menu, opened by itself on a first visit, Show me, finished, and Did this help. */
+export const GUIDE_EVENTS = { open: 'Opened', auto: 'Opened by itself', show: 'Show me', done: 'Finished', yes: 'Helped', no: 'Did not help' };
+export const isGuideEvent = v => typeof v === 'string' && Object.hasOwn(GUIDE_EVENTS, v);
+
+/**
+ * A guide's page: a path on the site, without the query. ":id" stands for any number or UUID, as in
+ * usage counts ("/projects/:id/"), and a trailing "*" covers every page under it ("/settings/*").
+ */
+export function cleanGuidePage(raw) {
+  let s = String(raw ?? '').trim().replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  if (!s.startsWith('/') || s[1] === '/' || s[1] === '\\') return null;
+  const star = s.endsWith('*');
+  s = s.replace(/\*+$/, '');
+  if (/[\s*<>"'`\\]/.test(s) || s.length > LIMITS.GUIDE_PAGE - 1) return null;
+  return s + (star ? '*' : '');
+}
+
+/**
+ * A guide's steps: an array of { text, target } or text with one step per line, "What to do | CSS selector".
+ * The selector is optional: with one, Show me marks that part of the page. Numbering is stripped;
+ * at most 12 steps of 240 characters, selectors up to 300.
+ */
+export function cleanGuideSteps(raw) {
+  const list = Array.isArray(raw) ? raw : String(raw ?? '').split('\n');
+  return list.map(x => {
+    let text = '', target = '';
+    if (x && typeof x === 'object') ({ text = '', target = '' } = x);
+    else { const line = String(x ?? ''), i = line.lastIndexOf(' | '); [text, target] = i >= 0 ? [line.slice(0, i), line.slice(i + 3)] : [line, '']; }
+    return { text: String(text).replace(/^\s*\d+[.)]\s*/, '').trim().slice(0, LIMITS.STEP_CHARS), target: String(target).trim().slice(0, LIMITS.SELECTOR) };
+  }).filter(st => st.text).slice(0, LIMITS.GUIDE_STEPS);
+}
+
+/** Steps back to the one-per-line text the admin form edits. */
+export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+
+/** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
+export function pickGuide(guides, path) {
+  const p = String(path || '/').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0] || '/';
+  const shape = viewShape(p);
+  let best = null;
+  for (const g of guides || []) {
+    if (g.page === p) return g;
+    if (g.page === shape) best = best && !best.page.endsWith('*') ? best : g;
+    else if (g.page.endsWith('*') && (p.startsWith(g.page.slice(0, -1)) || shape.startsWith(g.page.slice(0, -1)))
+      && (!best || (best.page.endsWith('*') && g.page.length > best.page.length))) best = g;
+  }
+  return best;
 }
 
 /** A stored page as a link: reports from an embedded widget keep their site's origin; others are paths on `origin`. */

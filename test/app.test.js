@@ -32,9 +32,9 @@ function app(extra = {}) {
     asset: async n => (n === 'app.css' ? { body: 'x', type: 'text/css' } : null), widgetTemplate: read('client/widget.html').split('<!-- Strip:')[0],
   });
   const jar = new Map();
-  const req = async (path, { method = 'GET', form, headers = {}, cookies = jar } = {}) => {
+  const req = async (path, { method = 'GET', form, body: raw, headers = {}, cookies = jar } = {}) => {
     const h = new Headers({ origin: O, cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; '), ...headers });
-    let body;
+    let body = raw;
     if (form) { body = new FormData(); for (const [k, v] of Object.entries(form)) for (const x of [].concat(v)) body.append(k, x); }
     const res = await handle(new Request(O + path, { method, headers: h, body }));
     for (const c of res.headers.getSetCookie()) { const [kv] = c.split(';'); const i = kv.indexOf('='); cookies.set(kv.slice(0, i), kv.slice(i + 1)); }
@@ -275,4 +275,41 @@ test('embed: script, allowlist, unsigned email, signed identity and the fixed no
 
 test('embed: off in the demo', async () => {
   assert.equal((await app({ DEMO: 'true' }).req('/embed.js')).status, 404);
+});
+
+test('page guides: admin writes one, the widget gets it on its page, the embed too', async () => {
+  const a = app();
+  await a.req('/signin', { method: 'POST', form: { email: 'boss@example.com', password: 'pw-admin' } });
+  assert.match(await (await a.req('/admin/guides/')).text(), /No guides yet/);
+  const saved = await a.req('/admin/guides/', { method: 'POST', form: { action: 'save', page: '/', title: 'Find your way', steps: 'Open a project. | [data-testid="projects"]\nPress **?**.', auto_open: '1' } });
+  assert.equal(saved.headers.get('location'), '/admin/guides/?saved=1&page=%2F');
+  const page = await (await a.req('/admin/guides/?page=%2F')).text();
+  assert.match(page, /Edit guide/);
+  assert.match(page, /Open a project\. \| \[data-testid=&quot;projects&quot;\]/);
+
+  const got = await (await a.req('/feedback/guide?page=%2F')).json();
+  assert.equal(got.guide.title, 'Find your way');
+  assert.equal((await a.req('/feedback/guide/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ page: '/', kind: 'show' }) })).status, 200);
+  assert.equal((await a.db.first("SELECT n FROM feedback_guide_events WHERE page = '/' AND kind = 'show'", [])).n, 1);
+  assert.equal((await a.req('/feedback/guide?page=%2F', { cookies: new Map() })).status, 303);
+  assert.match(await (await a.req('/')).text(), /data-fb-guide="\/feedback\/guide"/);
+
+  // Embed: allowed sites only, no cookies.
+  const site = 'https://shop.example.org';
+  assert.equal((await a.req('/embed/guide?page=%2F', { headers: { origin: site }, cookies: new Map() })).status, 403);
+  await a.db.run("INSERT INTO hb_settings (scope, k, v) VALUES ('global', 'embed_origins', ?)", [site]);
+  const e = await a.req('/embed/guide?page=%2F', { headers: { origin: site }, cookies: new Map() });
+  assert.equal(e.headers.get('access-control-allow-origin'), site);
+  assert.equal((await e.json()).guide.steps.length, 2);
+  assert.equal((await a.req('/embed/guide/event', { method: 'POST', headers: { origin: site, 'content-type': 'application/json' }, body: JSON.stringify({ page: '/', kind: 'yes' }), cookies: new Map() })).status, 200);
+  assert.match(await (await a.req('/embed.js')).text(), /data-fb-guide=\\"https:\/\/fb\.example\.com\/embed\/guide\\"/);
+});
+
+test('page guides: each demo sandbox has its own, seeded with the sample page guide', async () => {
+  const a = app({ DEMO: 'true' }), b = new Map();
+  assert.equal((await (await a.req('/feedback/guide?page=%2F')).json()).guide.page, '/');
+  await a.req('/admin/guides/', { method: 'POST', form: { action: 'save', page: '/x/', title: 'Mine', steps: 'One step.' } });
+  assert.equal((await (await a.req('/feedback/guide?page=%2Fx%2F')).json()).guide.title, 'Mine');
+  await a.req('/', { cookies: b });
+  assert.equal((await (await a.req('/feedback/guide?page=%2Fx%2F', { cookies: b })).json()).guide, null);
 });

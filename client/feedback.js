@@ -8,6 +8,9 @@
 // widget markup (widget.html). Pages without the widget get only the error listeners.
 // On another site, /embed.js loads this file into a shadow root and sets window.__heardback; reports
 // then go to the Heardback app across origins, with no cookies.
+// Page guides (the ? menu, Help for this page, Show me) are in guides.js, next to this file.
+
+import { pageGuides } from './guides.js';
 
 // ---- Host settings ----
 // Self-hosted font files to embed in screenshots: [family, weight or range, same-origin URL].
@@ -322,6 +325,9 @@ if (root) {
   pickBtn?.addEventListener('click', pick);
   root.querySelector('[data-fb-unpick]')?.addEventListener('click', () => { element = null; showPicked(); redraw(); });
   for (const b of new Set([...document.querySelectorAll('[data-fb-open]'), ...root.querySelectorAll('[data-fb-open]')])) b.addEventListener('click', e => { e.preventDefault(); open(); });
+  // The ? itself: the help menu on a page with a guide, the form everywhere else.
+  const guides = pageGuides({ root, credentials, headers: extraHeaders });
+  root.querySelector('[data-fb-fab]')?.addEventListener('click', e => { e.preventDefault(); if (!guides.fab()) open(); });
 
   // Posts to a fixed URL. Do not route this through a framework "server action" whose id changes
   // on every deploy: a report written across a deploy then fails and is lost.
