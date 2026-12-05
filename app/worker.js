@@ -10,6 +10,7 @@ import { createHandler } from './handler.js';
 import { wipeDemo, pruneRates } from './demo.js';
 import { webhookEmail, appConfig, statements } from './email.js';
 import { brandedJobCtx } from './settings.js';
+import { syncGuideSource } from './guides-sync.js';
 
 /** The kit's db adapter over D1. */
 const d1 = D => {
@@ -74,6 +75,7 @@ export default {
     const k = { db, files, config, email: webhookEmail(config), background: p => ctx.waitUntil(p) };
     const jobs = [brandedJobCtx(k).then(sweep)];
     if (['true', '1'].includes(String(config.DEMO))) jobs.push(wipeDemo(db, files));
+    else if (new Date(event.scheduledTime).getUTCMinutes() < 10) jobs.push(syncGuideSource(k, db, config).catch(() => {})); // the guides file, hourly
     if (new Date(event.scheduledTime).getUTCHours() === 3 && new Date(event.scheduledTime).getUTCMinutes() < 10) jobs.push(purgeRetention(k), pruneRates(db));
     ctx.waitUntil(Promise.all(jobs));
   },

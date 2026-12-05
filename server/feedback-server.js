@@ -18,7 +18,7 @@
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide, parseGuideFile,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -631,18 +631,31 @@ export const guidesOn = ctx => feedbackOn(ctx) && !['false', '0', false].include
 const guideScope = ctx => String(ctx.scope?.orgId ?? '');
 const guideSteps = raw => { try { return cleanGuideSteps(JSON.parse(raw || '[]')); } catch { return []; } };
 const guideOut = r => (r ? { page: r.page, title: r.title, steps: guideSteps(r.steps), auto: Number(r.auto_open) === 1, version: Number(r.version) || 1 } : null);
-const GUIDE_COLS = 'page, title, steps, auto_open, version, updated_by, updated_at';
+const GUIDE_COLS = 'page, title, steps, auto_open, version, source, updated_by, updated_at';
+const zero = () => Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0]));
 
-/** GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null. */
-export async function guideFor(ctx, page) {
+/**
+ * GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null.
+ * exact: the guide whose page is exactly this ("/projects/:id/", "/settings/*"), for a docs page that shows one guide.
+ */
+export async function guideFor(ctx, page, { exact = false } = {}) {
   if (!guidesOn(ctx)) return { status: 200, json: { ok: true, guide: null } };
+  if (exact) {
+    const key = cleanGuidePage(page);
+    const r = key ? await ctx.db.first(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND page = ?`, [guideScope(ctx), key]) : null;
+    return { status: 200, json: { ok: true, guide: guideOut(r) } };
+  }
   const path = cleanPage(String(page || '/')).split('?')[0] || '/';
   const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page = ? OR page = ? OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
     [guideScope(ctx), path, viewShape(path), '%*']);
   return { status: 200, json: { ok: true, guide: guideOut(pickGuide(rows, path)) } };
 }
 
-/** POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide today. No person is stored. */
+/**
+ * POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide
+ * today, or missN when Show me could not find step N on the page. No person is stored. The result's
+ * `count` is today's total for that kind, so the caller can alert once a step keeps going missing.
+ */
 export async function guideEvent(ctx, body) {
   if (!guidesOn(ctx)) return { status: 404, json: { ok: false } };
   const page = cleanGuidePage(body?.page), kind = body?.kind;
@@ -650,7 +663,8 @@ export async function guideEvent(ctx, body) {
   if (!await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page])) return { status: 404, json: { ok: false } };
   await ctx.db.run(`INSERT INTO feedback_guide_events (scope, page, kind, day, n) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (scope, page, kind, day) DO UPDATE SET n = feedback_guide_events.n + 1`, [guideScope(ctx), page, kind, today()]);
-  return { status: 200, json: { ok: true } };
+  const count = Number((await ctx.db.first('SELECT n FROM feedback_guide_events WHERE scope = ? AND page = ? AND kind = ? AND day = ?', [guideScope(ctx), page, kind, today()]))?.n || 0);
+  return { status: 200, json: { ok: true }, count };
 }
 
 /**
@@ -664,9 +678,14 @@ export async function adminGuides(ctx, editPage = '') {
     ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
     ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
   ]);
-  const counts = {};
-  for (const e of events) (counts[e.page] ||= Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])))[e.kind] = Number(e.n);
-  const guides = rows.map(r => ({ ...guideOut(r), updated_by: r.updated_by, updated_at: r.updated_at, counts: counts[r.page] || Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])) }));
+  const counts = {}, misses = {};
+  for (const e of events) {
+    const m = String(e.kind).match(/^miss(\d+)$/);
+    if (m) (misses[e.page] ||= []).push({ step: Number(m[1]), n: Number(e.n) });
+    else if (Object.hasOwn(GUIDE_EVENTS, e.kind)) (counts[e.page] ||= zero())[e.kind] = Number(e.n);
+  }
+  const guides = rows.map(r => ({ ...guideOut(r), source: r.source || 'admin', updated_by: r.updated_by, updated_at: r.updated_at,
+    counts: counts[r.page] || zero(), broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
   const want = cleanGuidePage(editPage);
   return {
     guides, edit: want ? guides.find(g => g.page === want) || null : null,
@@ -677,8 +696,10 @@ export async function adminGuides(ctx, editPage = '') {
 /** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
 export async function saveGuide(ctx, f, adminEmail) {
   const sc = guideScope(ctx);
+  const fromFile = async p => p && (await ctx.db.first('SELECT source FROM feedback_guides WHERE scope = ? AND page = ?', [sc, p]))?.source === 'file';
   if (f.get('action') === 'delete') {
     const page = cleanGuidePage(f.get('page'));
+    if (await fromFile(page)) return { status: 303, redirect: `/admin/guides/?e=file&page=${encodeURIComponent(page)}` };
     if (page) {
       await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
@@ -690,6 +711,7 @@ export async function saveGuide(ctx, f, adminEmail) {
   const back = e => ({ status: 303, redirect: `/admin/guides/?e=${e}${was ? `&page=${encodeURIComponent(was)}` : ''}` });
   if (!page) return back('page');
   if (!title || !steps.length) return back('steps');
+  if (await fromFile(was || page) || (page !== was && await fromFile(page))) return back('file');
   const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
   if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
   if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
@@ -705,6 +727,53 @@ export async function saveGuide(ctx, f, adminEmail) {
       [sc, page, title, json, auto, version, adminEmail, iso()]);
   }
   return { status: 303, redirect: `/admin/guides/?saved=1&page=${encodeURIComponent(page)}` };
+}
+
+/**
+ * Load a guides file (parseGuideFile()): its guides replace every guide that came from the file before,
+ * and guides written on the Guides page stay, apart from one on a page the file now covers (the file
+ * wins). A changed title or steps raise the version. Returns { ok, added, updated, removed, kept, skipped }.
+ */
+export async function syncGuides(ctx, text, by = 'guides file') {
+  const sc = guideScope(ctx), { guides, skipped, error } = parseGuideFile(text);
+  if (error) return { ok: false, error, added: 0, updated: 0, removed: 0, kept: 0, skipped };
+  const have = new Map((await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? LIMIT ${LIMITS.GUIDES * 2}`, [sc])).map(r => [r.page, r]));
+  let added = 0, updated = 0, kept = 0, removed = 0;
+  const now = iso();
+  for (const g of guides) {
+    const json = JSON.stringify(g.steps), auto = g.auto ? 1 : 0, old = have.get(g.page);
+    if (!old) {
+      await ctx.db.run("INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, source, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'file', ?, ?)", [sc, g.page, g.title, json, auto, by, now]);
+      added++; continue;
+    }
+    const changed = old.title !== g.title || old.steps !== json;
+    if (!changed && Number(old.auto_open) === auto && old.source === 'file') { kept++; continue; }
+    await ctx.db.run("UPDATE feedback_guides SET title = ?, steps = ?, auto_open = ?, version = ?, source = 'file', updated_by = ?, updated_at = ? WHERE scope = ? AND page = ?",
+      [g.title, json, auto, Number(old.version) + (changed ? 1 : 0), by, now, sc, g.page]);
+    updated++;
+  }
+  const inFile = new Set(guides.map(g => g.page));
+  for (const [page, r] of have) {
+    if (r.source !== 'file' || inFile.has(page)) continue;
+    await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+    removed++;
+  }
+  return { ok: true, added, updated, removed, kept, skipped };
+}
+
+/** Fetch a guides file from an https address (at most 256 KB, 10 seconds) and load it with syncGuides(). */
+export async function pullGuides(ctx, url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { return { ok: false, error: 'The guides file address is not a valid URL.' }; }
+  if (u.protocol !== 'https:') return { ok: false, error: 'The guides file address must start with https://.' };
+  let text;
+  try {
+    const res = await fetch(u.href, { headers: { accept: 'application/json, text/markdown, text/plain' }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return { ok: false, error: `The guides file could not be read (the server answered ${res.status}).` };
+    text = await res.text();
+  } catch { return { ok: false, error: 'The guides file could not be reached.' }; }
+  if (text.length > 256 * 1024) return { ok: false, error: 'The guides file is larger than 256 KB.' };
+  return syncGuides(ctx, text, u.host);
 }
 
 // ---- Emails ----

@@ -269,7 +269,8 @@ Paths are suggestions; keep the shapes. Every reporter POST needs a same-origin 
 | GET | `<base>/mine/<id>/shot`, `/after` | | image bytes (section 19 headers) |
 | GET | `<base>/review?k=<key>&back=<path>` | | `303` to `back`; sets the review cookie when the key matches; `end=1` clears it (section 25) |
 | GET | `<base>/guide?page=<path>` | | `200 {ok, guide}`: `{page, title, steps:[{text, target}], auto, version}` or `null` (section 28) |
-| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes` or `no` | `200 {ok}`; `422` unknown kind; `404` no such guide |
+| GET | `<base>/guide?page=<key>&exact=1` | | the guide whose page is exactly `<key>` (for docs pages) |
+| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes`, `no`, or `miss1` to `miss12` | `200 {ok}`; `422` unknown kind; `404` no such guide |
 
 **Use a fixed URL for send.** Do not post the form through a framework "server action" or RPC whose
 endpoint id changes on every deploy: a report written across a deploy fails and is lost.
@@ -286,7 +287,7 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/admin/feedback/feedback.csv` | CSV, newest first, max 5000 rows |
 | GET/POST | `/admin/roadmap/` | Items; `action=ship` calls `shipRoadmapItem()` |
 | GET/POST | `/admin/feedback/orgs/` | Optional audience list |
-| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page` |
+| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page`; standalone app: `action=source` with `guides_url`, `action=sync` |
 
 ### Review API (section 17)
 
@@ -297,6 +298,8 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/api/feedback/reports/<id>/shot` | | image bytes |
 | PATCH | `/api/feedback/reports/<id>` | any of `status, title, staff_note, change_note, change_link, roadmap_item_id, change_kind, change_steps, guide_url, guide_title, priority, tags, assignee, duplicate_of` (`null` unmerges) | `200 {ok, notice}`; `422` with the reason; `404` |
 | POST | `/api/feedback/reports` | `{email, comment, kind?, page?, org_id?}` | `201 {ok, id}` |
+| GET | `/api/feedback/guides` | | `{ok, guides:[{page, title, steps, auto, version, source, broken}]}` |
+| PUT | `/api/feedback/guides` | a guides file (Markdown or JSON, at most 256 KB) | `200 {ok, added, updated, removed, kept, skipped}`; `422` unreadable |
 
 All answer `404` while `FEEDBACK_ROUTINE_TOKEN` is unset and `401` on a wrong token (compared in
 constant time). Send `cache-control: no-store`. Keep these routes outside the host's session auth
@@ -916,6 +919,29 @@ seeded with one for the sample page). On other sites the embed calls `/embed/gui
 mark goes on the host page's element (`/embed-page.css` carries the `.fb-spot` rule). Paths are
 matched without the site, so one Heardback serving several sites shares guides by path.
 
+**Guides file** (`parseGuideFile()`, `syncGuides()`, `pullGuides()`). To keep guides with your docs,
+write them in one file: Markdown, where each guide starts with a heading `## /page/ | Title`, its
+numbered or bulleted lines are the steps, an `auto: no` line keeps it in the menu only, and every
+other line (the article itself) is ignored; or JSON, `{"guides": [{page, title, steps, auto}]}`. The
+standalone app reads it from an https address set on the Guides page (or `FEEDBACK_GUIDES_URL`) every
+hour and on **Sync now**, at most 256 KB; or a docs repo's CI pushes it with
+`PUT /api/feedback/guides` and the review token (`GET` lists the guides). The file's guides replace
+the ones it gave before, are read-only on the Guides page (marked "From file"), and win over a guide
+written on the page for the same path; guides written on the page for other paths stay. Each sync is
+recorded with its counts (added, changed, removed, unchanged, skipped) or its error.
+
+**On a docs page** (`/guide-embed.js`). `<div data-heardback-guide="/projects/"></div>` plus
+`<script src="https://<heardback>/guide-embed.js" async></script>` renders that guide's title and
+steps as a plain list in the page's own styles (`.heardback-guide`, `.heardback-guide-title`;
+`data-heardback-title="off"` drops the title). It calls `/embed/guide?exact=1&page=` under the embed
+allowlist, so the docs site must be listed under Settings > Install. The div's own text stays when the
+guide cannot be read.
+
+**Drift.** When Show me cannot find a step's element, the widget posts `missN` (N = step number) once
+per page load. The Guides page shows those steps with 30-day counts under Not found, and the third
+miss of the same step in a day posts one line to the new-report webhook, so a redesign that breaks a
+guide is noticed without anyone checking.
+
 **Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
 `data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two
 endpoints to `guideFor()` and `guideEvent()`, and the admin page to `adminGuides()` and `saveGuide()`.
@@ -1534,7 +1560,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
   const votes = [...panel.querySelectorAll('[data-fb-vote]')];
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null;
+  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set();
 
   const send = kind => {
     if (!guide) return;
@@ -1598,6 +1624,8 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     showBtn.hidden = true;
     const st = guide.steps[at], el = target(st);
     missing.hidden = !!el || !st.target;
+    // A step whose part of the page is not there: counted once per page load, so a broken guide shows on the Guides page.
+    if (!el && st.target && !missed.has(at)) { missed.add(at); send(`miss${at + 1}`); }
     if (!el) return;
     spot = el;
     el.classList.add('fb-spot');
@@ -1648,7 +1676,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     loadedFor = path;
     if (guide) hide(false);
     closeMenu(false);
-    guide = null; labels();
+    guide = null; missed = new Set(); labels();
     try {
       const res = await fetch(`${url}?page=${encodeURIComponent(path)}`, { credentials, headers: headers() });
       const out = res.ok ? await res.json() : null;
@@ -1682,7 +1710,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
 
 ## Appendix E: `server/feedback-core.js`
 
-```js
+````js
 // feedback-core.js: the pure half of the kit. No I/O, no framework, no globals beyond the
 // standard library, so the browser, the server and the tests can all import it.
 // Port to the host's language as needed; keep the behavior, limits and wording.
@@ -1796,7 +1824,8 @@ export function cleanSteps(raw) {
 
 /** What the widget reports about a guide, counted per day: opened from the menu, opened by itself on a first visit, Show me, finished, and Did this help. */
 export const GUIDE_EVENTS = { open: 'Opened', auto: 'Opened by itself', show: 'Show me', done: 'Finished', yes: 'Helped', no: 'Did not help' };
-export const isGuideEvent = v => typeof v === 'string' && Object.hasOwn(GUIDE_EVENTS, v);
+/** Also "miss1" to "miss12": Show me could not find that step's part of the page (a broken selector or a redesign). */
+export const isGuideEvent = v => typeof v === 'string' && (Object.hasOwn(GUIDE_EVENTS, v) || /^miss([1-9]|1[0-2])$/.test(v));
 
 /**
  * A guide's page: a path on the site, without the query. ":id" stands for any number or UUID, as in
@@ -1828,6 +1857,43 @@ export function cleanGuideSteps(raw) {
 
 /** Steps back to the one-per-line text the admin form edits. */
 export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+
+/**
+ * A guides file: the one place guides are written when they live with your docs. Either JSON
+ * ({ "guides": [{ "page", "title", "steps", "auto" }] } or the bare array) or Markdown, where each
+ * guide starts with a heading "## /page/ | Title", its numbered or bulleted lines are the steps
+ * ("Press **Export**. | #export"), an "auto: no" line keeps it in the menu only, and any other text
+ * (the article itself) is ignored. Returns { guides, skipped }: at most 200 valid guides, one per page.
+ */
+export function parseGuideFile(text) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  let list = [];
+  if (/^\s*[[{]/.test(raw)) {
+    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; } catch { return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
+  } else {
+    let cur = null, fence = false;
+    for (const line of raw.split(/\r?\n/)) {
+      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+      if (fence) continue;
+      const h = line.match(/^#{1,6}\s+(\/\S*)\s*(?:\|\s*(.+?))?\s*#*\s*$/);
+      if (h) { cur = { page: h[1], title: (h[2] || '').trim(), steps: [], auto: true }; list.push(cur); continue; }
+      if (/^#{1,6}\s/.test(line)) { cur = null; continue; }
+      if (!cur) continue;
+      const a = line.match(/^\s*auto:\s*(yes|no|true|false|on|off)\s*$/i);
+      if (a) { cur.auto = /^(yes|true|on)$/i.test(a[1]); continue; }
+      const st = line.match(/^\s*(?:\d+[.)]|[-*+])\s+(.+)$/);
+      if (st) cur.steps.push(st[1]);
+    }
+  }
+  const out = new Map();
+  let skipped = 0;
+  for (const g of list) {
+    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(g?.steps);
+    if (!page || !title || !steps.length || out.has(page) || out.size >= LIMITS.GUIDES) { skipped++; continue; }
+    out.set(page, { page, title, steps, auto: g.auto !== false && g.auto !== 0 && g.auto !== 'no' });
+  }
+  return { guides: [...out.values()], skipped };
+}
 
 /** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
 export function pickGuide(guides, path) {
@@ -1998,7 +2064,7 @@ export function timingSafeEqual(a, b) {
   for (let i = 0; i < Math.max(x.length, y.length); i++) d |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0);
   return d === 0;
 }
-```
+````
 
 ---
 
@@ -2025,7 +2091,7 @@ export function timingSafeEqual(a, b) {
 import {
   KINDS, KIND_SHORT, STATES, BUCKETS, PRIORITIES, LIMITS, isKind, isStatus, isPriority, esc, str, cleanPage, viewShape, cleanChangeLink,
   safeBack, cleanGuideUrl, cleanSteps, pageLabelFromPath, cleanErrors, cleanElement, cleanTrail, cleanTags, sniffImage, EXT, snippet, csv as toCsv,
-  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide,
+  handoffText, issueUrl, firstName, timingSafeEqual, pageUrl, GUIDE_EVENTS, isGuideEvent, cleanGuidePage, cleanGuideSteps, pickGuide, parseGuideFile,
 } from './feedback-core.js';
 
 export const SHOWN = 'shown in the app';
@@ -2638,18 +2704,31 @@ export const guidesOn = ctx => feedbackOn(ctx) && !['false', '0', false].include
 const guideScope = ctx => String(ctx.scope?.orgId ?? '');
 const guideSteps = raw => { try { return cleanGuideSteps(JSON.parse(raw || '[]')); } catch { return []; } };
 const guideOut = r => (r ? { page: r.page, title: r.title, steps: guideSteps(r.steps), auto: Number(r.auto_open) === 1, version: Number(r.version) || 1 } : null);
-const GUIDE_COLS = 'page, title, steps, auto_open, version, updated_by, updated_at';
+const GUIDE_COLS = 'page, title, steps, auto_open, version, source, updated_by, updated_at';
+const zero = () => Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0]));
 
-/** GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null. */
-export async function guideFor(ctx, page) {
+/**
+ * GET <base>/guide?page=/path: { ok, guide } where guide is { page, title, steps, auto, version } or null.
+ * exact: the guide whose page is exactly this ("/projects/:id/", "/settings/*"), for a docs page that shows one guide.
+ */
+export async function guideFor(ctx, page, { exact = false } = {}) {
   if (!guidesOn(ctx)) return { status: 200, json: { ok: true, guide: null } };
+  if (exact) {
+    const key = cleanGuidePage(page);
+    const r = key ? await ctx.db.first(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND page = ?`, [guideScope(ctx), key]) : null;
+    return { status: 200, json: { ok: true, guide: guideOut(r) } };
+  }
   const path = cleanPage(String(page || '/')).split('?')[0] || '/';
   const rows = await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? AND (page = ? OR page = ? OR page LIKE ?) LIMIT ${LIMITS.GUIDES}`,
     [guideScope(ctx), path, viewShape(path), '%*']);
   return { status: 200, json: { ok: true, guide: guideOut(pickGuide(rows, path)) } };
 }
 
-/** POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide today. No person is stored. */
+/**
+ * POST <base>/guide/event, JSON { page, kind }: one more open, auto, show, done, yes or no for that guide
+ * today, or missN when Show me could not find step N on the page. No person is stored. The result's
+ * `count` is today's total for that kind, so the caller can alert once a step keeps going missing.
+ */
 export async function guideEvent(ctx, body) {
   if (!guidesOn(ctx)) return { status: 404, json: { ok: false } };
   const page = cleanGuidePage(body?.page), kind = body?.kind;
@@ -2657,7 +2736,8 @@ export async function guideEvent(ctx, body) {
   if (!await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [guideScope(ctx), page])) return { status: 404, json: { ok: false } };
   await ctx.db.run(`INSERT INTO feedback_guide_events (scope, page, kind, day, n) VALUES (?, ?, ?, ?, 1)
     ON CONFLICT (scope, page, kind, day) DO UPDATE SET n = feedback_guide_events.n + 1`, [guideScope(ctx), page, kind, today()]);
-  return { status: 200, json: { ok: true } };
+  const count = Number((await ctx.db.first('SELECT n FROM feedback_guide_events WHERE scope = ? AND page = ? AND kind = ? AND day = ?', [guideScope(ctx), page, kind, today()]))?.n || 0);
+  return { status: 200, json: { ok: true }, count };
 }
 
 /**
@@ -2671,9 +2751,14 @@ export async function adminGuides(ctx, editPage = '') {
     ctx.db.all('SELECT page, kind, SUM(n) AS n FROM feedback_guide_events WHERE scope = ? AND day >= ? GROUP BY page, kind', [sc, since]),
     ctx.scope?.orgId != null ? [] : ctx.db.all('SELECT path, SUM(n) AS views, COUNT(DISTINCT email) AS people FROM feedback_views WHERE day >= ? GROUP BY path ORDER BY views DESC LIMIT 40', [since]),
   ]);
-  const counts = {};
-  for (const e of events) (counts[e.page] ||= Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])))[e.kind] = Number(e.n);
-  const guides = rows.map(r => ({ ...guideOut(r), updated_by: r.updated_by, updated_at: r.updated_at, counts: counts[r.page] || Object.fromEntries(Object.keys(GUIDE_EVENTS).map(k => [k, 0])) }));
+  const counts = {}, misses = {};
+  for (const e of events) {
+    const m = String(e.kind).match(/^miss(\d+)$/);
+    if (m) (misses[e.page] ||= []).push({ step: Number(m[1]), n: Number(e.n) });
+    else if (Object.hasOwn(GUIDE_EVENTS, e.kind)) (counts[e.page] ||= zero())[e.kind] = Number(e.n);
+  }
+  const guides = rows.map(r => ({ ...guideOut(r), source: r.source || 'admin', updated_by: r.updated_by, updated_at: r.updated_at,
+    counts: counts[r.page] || zero(), broken: (misses[r.page] || []).filter(x => x.step <= guideSteps(r.steps).length).sort((a, b) => a.step - b.step) }));
   const want = cleanGuidePage(editPage);
   return {
     guides, edit: want ? guides.find(g => g.page === want) || null : null,
@@ -2684,8 +2769,10 @@ export async function adminGuides(ctx, editPage = '') {
 /** POST from the admin Guides page: save (action=save; page, title, steps, auto_open, was) or delete (action=delete; page). */
 export async function saveGuide(ctx, f, adminEmail) {
   const sc = guideScope(ctx);
+  const fromFile = async p => p && (await ctx.db.first('SELECT source FROM feedback_guides WHERE scope = ? AND page = ?', [sc, p]))?.source === 'file';
   if (f.get('action') === 'delete') {
     const page = cleanGuidePage(f.get('page'));
+    if (await fromFile(page)) return { status: 303, redirect: `/admin/guides/?e=file&page=${encodeURIComponent(page)}` };
     if (page) {
       await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
       await ctx.db.run('DELETE FROM feedback_guide_events WHERE scope = ? AND page = ?', [sc, page]);
@@ -2697,6 +2784,7 @@ export async function saveGuide(ctx, f, adminEmail) {
   const back = e => ({ status: 303, redirect: `/admin/guides/?e=${e}${was ? `&page=${encodeURIComponent(was)}` : ''}` });
   if (!page) return back('page');
   if (!title || !steps.length) return back('steps');
+  if (await fromFile(was || page) || (page !== was && await fromFile(page))) return back('file');
   const old = await ctx.db.first('SELECT title, steps, version FROM feedback_guides WHERE scope = ? AND page = ?', [sc, was || page]);
   if (page !== (was || page) && await ctx.db.first('SELECT 1 AS y FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page])) return back('taken');
   if (!old && Number((await ctx.db.first('SELECT COUNT(*) AS n FROM feedback_guides WHERE scope = ?', [sc]))?.n || 0) >= LIMITS.GUIDES) return back('full');
@@ -2712,6 +2800,53 @@ export async function saveGuide(ctx, f, adminEmail) {
       [sc, page, title, json, auto, version, adminEmail, iso()]);
   }
   return { status: 303, redirect: `/admin/guides/?saved=1&page=${encodeURIComponent(page)}` };
+}
+
+/**
+ * Load a guides file (parseGuideFile()): its guides replace every guide that came from the file before,
+ * and guides written on the Guides page stay, apart from one on a page the file now covers (the file
+ * wins). A changed title or steps raise the version. Returns { ok, added, updated, removed, kept, skipped }.
+ */
+export async function syncGuides(ctx, text, by = 'guides file') {
+  const sc = guideScope(ctx), { guides, skipped, error } = parseGuideFile(text);
+  if (error) return { ok: false, error, added: 0, updated: 0, removed: 0, kept: 0, skipped };
+  const have = new Map((await ctx.db.all(`SELECT ${GUIDE_COLS} FROM feedback_guides WHERE scope = ? LIMIT ${LIMITS.GUIDES * 2}`, [sc])).map(r => [r.page, r]));
+  let added = 0, updated = 0, kept = 0, removed = 0;
+  const now = iso();
+  for (const g of guides) {
+    const json = JSON.stringify(g.steps), auto = g.auto ? 1 : 0, old = have.get(g.page);
+    if (!old) {
+      await ctx.db.run("INSERT INTO feedback_guides (scope, page, title, steps, auto_open, version, source, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, 1, 'file', ?, ?)", [sc, g.page, g.title, json, auto, by, now]);
+      added++; continue;
+    }
+    const changed = old.title !== g.title || old.steps !== json;
+    if (!changed && Number(old.auto_open) === auto && old.source === 'file') { kept++; continue; }
+    await ctx.db.run("UPDATE feedback_guides SET title = ?, steps = ?, auto_open = ?, version = ?, source = 'file', updated_by = ?, updated_at = ? WHERE scope = ? AND page = ?",
+      [g.title, json, auto, Number(old.version) + (changed ? 1 : 0), by, now, sc, g.page]);
+    updated++;
+  }
+  const inFile = new Set(guides.map(g => g.page));
+  for (const [page, r] of have) {
+    if (r.source !== 'file' || inFile.has(page)) continue;
+    await ctx.db.run('DELETE FROM feedback_guides WHERE scope = ? AND page = ?', [sc, page]);
+    removed++;
+  }
+  return { ok: true, added, updated, removed, kept, skipped };
+}
+
+/** Fetch a guides file from an https address (at most 256 KB, 10 seconds) and load it with syncGuides(). */
+export async function pullGuides(ctx, url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch { return { ok: false, error: 'The guides file address is not a valid URL.' }; }
+  if (u.protocol !== 'https:') return { ok: false, error: 'The guides file address must start with https://.' };
+  let text;
+  try {
+    const res = await fetch(u.href, { headers: { accept: 'application/json, text/markdown, text/plain' }, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return { ok: false, error: `The guides file could not be read (the server answered ${res.status}).` };
+    text = await res.text();
+  } catch { return { ok: false, error: 'The guides file could not be reached.' }; }
+  if (text.length > 256 * 1024) return { ok: false, error: 'The guides file is larger than 256 KB.' };
+  return syncGuides(ctx, text, u.host);
 }
 
 // ---- Emails ----
@@ -2866,6 +3001,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
   steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
   auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
   version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  source     TEXT NOT NULL DEFAULT 'admin',      -- 'admin': written on the Guides page; 'file': from the guides file (read-only here)
   updated_by TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (scope, page)
@@ -2874,7 +3010,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
 CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
   scope TEXT NOT NULL DEFAULT '',
   page  TEXT NOT NULL,
-  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no, or miss1..miss12 (step not found)
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)
@@ -2993,6 +3129,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
   steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
   auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
   version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  source     TEXT NOT NULL DEFAULT 'admin',      -- 'admin': written on the Guides page; 'file': from the guides file (read-only here)
   updated_by TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (scope, page)
@@ -3001,7 +3138,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
 CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
   scope TEXT NOT NULL DEFAULT '',
   page  TEXT NOT NULL,
-  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no, or miss1..miss12 (step not found)
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)
@@ -3052,6 +3189,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
   steps      TEXT NOT NULL,                      -- JSON [{ "text": "...", "target": "css selector or empty" }]
   auto_open  INTEGER NOT NULL DEFAULT 1,         -- 1: opens by itself the first time someone visits the page
   version    INTEGER NOT NULL DEFAULT 1,         -- goes up on every change, so a changed guide opens once more
+  source     TEXT NOT NULL DEFAULT 'admin',      -- 'admin': written on the Guides page; 'file': from the guides file (read-only here)
   updated_by TEXT,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (scope, page)
@@ -3060,7 +3198,7 @@ CREATE TABLE IF NOT EXISTS feedback_guides (     -- page guides: numbered steps 
 CREATE TABLE IF NOT EXISTS feedback_guide_events ( -- per guide, per day: opens, Show me, finished, Did this help
   scope TEXT NOT NULL DEFAULT '',
   page  TEXT NOT NULL,
-  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no
+  kind  TEXT NOT NULL,                           -- open, auto, show, done, yes, no, or miss1..miss12 (step not found)
   day   TEXT NOT NULL,                           -- YYYY-MM-DD UTC
   n     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (scope, page, kind, day)

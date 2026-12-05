@@ -153,3 +153,42 @@ test('page guides: pages, steps and which guide covers a path', () => {
   assert.equal(c.pickGuide(g, '/billing/'), null);
   assert.ok(c.isGuideEvent('show') && !c.isGuideEvent('toString'));
 });
+
+test('guides file: Markdown and JSON', () => {
+  const md = `# Help for our app
+Intro text that is ignored.
+
+## /projects/ | Export a project list
+Readers see this paragraph; Heardback ignores it.
+
+1. Open **Projects**. | a[href="/projects/"]
+2. Press **Export**. | [data-guide="export"]
+
+\`\`\`
+1. Not a step: inside a code block
+\`\`\`
+
+## /settings/* | Change your settings
+auto: no
+- Open **Settings**. | #user-menu
+
+## /broken/ | No steps here
+
+## Not a guide heading
+1. Ignored step
+
+## /projects/ | Same page twice
+1. Skipped
+`;
+  const r = c.parseGuideFile(md);
+  assert.equal(r.skipped, 2);
+  assert.deepEqual(r.guides, [
+    { page: '/projects/', title: 'Export a project list', steps: [{ text: 'Open **Projects**.', target: 'a[href="/projects/"]' }, { text: 'Press **Export**.', target: '[data-guide="export"]' }], auto: true },
+    { page: '/settings/*', title: 'Change your settings', steps: [{ text: 'Open **Settings**.', target: '#user-menu' }], auto: false },
+  ]);
+  const j = c.parseGuideFile(JSON.stringify({ guides: [{ page: '/a/', title: 'A', steps: ['One | #one', { text: 'Two', target: '' }], auto: false }, { page: 'bad', title: 'x', steps: ['y'] }] }));
+  assert.deepEqual(j.guides, [{ page: '/a/', title: 'A', steps: [{ text: 'One', target: '#one' }, { text: 'Two', target: '' }], auto: false }]);
+  assert.equal(j.skipped, 1);
+  assert.match(c.parseGuideFile('{ nope').error, /JSON/);
+  assert.ok(c.isGuideEvent('miss12') && !c.isGuideEvent('miss13') && !c.isGuideEvent('miss0'));
+});

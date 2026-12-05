@@ -13,6 +13,7 @@ import { createHandler } from './handler.js';
 import { wipeDemo, ensureRoadmap, pruneRates } from './demo.js';
 import { webhookEmail, appConfig, statements } from './email.js';
 import { brandedJobCtx } from './settings.js';
+import { syncGuideSource } from './guides-sync.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const env = process.env;
@@ -58,6 +59,8 @@ const ctx = { db, files, email, config, background: p => p };
 const demo = ['true', '1'].includes(String(config.DEMO));
 if (demo) { await ensureRoadmap(db); setInterval(() => wipeDemo(db, files).catch(e => console.error('wipe', e)), 10 * 6e4).unref(); }
 setInterval(async () => sweep(await brandedJobCtx(ctx)).catch(e => console.error('sweep', e)), 5 * 6e4).unref();
+// The guides file, when one is set: re-read every hour.
+if (!demo) setInterval(() => syncGuideSource(ctx, db, config).catch(e => console.error('guides', e)), 3600e3).unref();
 setInterval(() => { purgeRetention(ctx).catch(e => console.error('retention', e)); pruneRates(db).catch(() => {}); }, 24 * 3600e3).unref();
 
 const server = createServer(async (req, res) => {

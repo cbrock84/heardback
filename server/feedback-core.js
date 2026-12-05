@@ -111,7 +111,8 @@ export function cleanSteps(raw) {
 
 /** What the widget reports about a guide, counted per day: opened from the menu, opened by itself on a first visit, Show me, finished, and Did this help. */
 export const GUIDE_EVENTS = { open: 'Opened', auto: 'Opened by itself', show: 'Show me', done: 'Finished', yes: 'Helped', no: 'Did not help' };
-export const isGuideEvent = v => typeof v === 'string' && Object.hasOwn(GUIDE_EVENTS, v);
+/** Also "miss1" to "miss12": Show me could not find that step's part of the page (a broken selector or a redesign). */
+export const isGuideEvent = v => typeof v === 'string' && (Object.hasOwn(GUIDE_EVENTS, v) || /^miss([1-9]|1[0-2])$/.test(v));
 
 /**
  * A guide's page: a path on the site, without the query. ":id" stands for any number or UUID, as in
@@ -143,6 +144,43 @@ export function cleanGuideSteps(raw) {
 
 /** Steps back to the one-per-line text the admin form edits. */
 export const guideStepsText = steps => (steps || []).map(st => (st.target ? `${st.text} | ${st.target}` : st.text)).join('\n');
+
+/**
+ * A guides file: the one place guides are written when they live with your docs. Either JSON
+ * ({ "guides": [{ "page", "title", "steps", "auto" }] } or the bare array) or Markdown, where each
+ * guide starts with a heading "## /page/ | Title", its numbered or bulleted lines are the steps
+ * ("Press **Export**. | #export"), an "auto: no" line keeps it in the menu only, and any other text
+ * (the article itself) is ignored. Returns { guides, skipped }: at most 200 valid guides, one per page.
+ */
+export function parseGuideFile(text) {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  let list = [];
+  if (/^\s*[[{]/.test(raw)) {
+    try { const j = JSON.parse(raw); list = Array.isArray(j) ? j : Array.isArray(j?.guides) ? j.guides : []; } catch { return { guides: [], skipped: 1, error: 'The file is not valid JSON.' }; }
+  } else {
+    let cur = null, fence = false;
+    for (const line of raw.split(/\r?\n/)) {
+      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+      if (fence) continue;
+      const h = line.match(/^#{1,6}\s+(\/\S*)\s*(?:\|\s*(.+?))?\s*#*\s*$/);
+      if (h) { cur = { page: h[1], title: (h[2] || '').trim(), steps: [], auto: true }; list.push(cur); continue; }
+      if (/^#{1,6}\s/.test(line)) { cur = null; continue; }
+      if (!cur) continue;
+      const a = line.match(/^\s*auto:\s*(yes|no|true|false|on|off)\s*$/i);
+      if (a) { cur.auto = /^(yes|true|on)$/i.test(a[1]); continue; }
+      const st = line.match(/^\s*(?:\d+[.)]|[-*+])\s+(.+)$/);
+      if (st) cur.steps.push(st[1]);
+    }
+  }
+  const out = new Map();
+  let skipped = 0;
+  for (const g of list) {
+    const page = cleanGuidePage(g?.page), title = String(g?.title ?? '').trim().slice(0, LIMITS.GUIDE_TITLE), steps = cleanGuideSteps(g?.steps);
+    if (!page || !title || !steps.length || out.has(page) || out.size >= LIMITS.GUIDES) { skipped++; continue; }
+    out.set(page, { page, title, steps, auto: g.auto !== false && g.auto !== 0 && g.auto !== 'no' });
+  }
+  return { guides: [...out.values()], skipped };
+}
 
 /** The guide for a path: the exact page, then the page with ids as ":id", then the longest "*" page that covers it. */
 export function pickGuide(guides, path) {

@@ -26,7 +26,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
   const showBtn = $('[data-fb-show]'), back = $('[data-fb-back]'), next = $('[data-fb-next]'), thanks = $('[data-fb-thanks]');
   const votes = [...panel.querySelectorAll('[data-fb-vote]')];
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null;
+  let guide = null, at = -1, spot = null, waiting = null, loadedFor = null, missed = new Set();
 
   const send = kind => {
     if (!guide) return;
@@ -90,6 +90,8 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     showBtn.hidden = true;
     const st = guide.steps[at], el = target(st);
     missing.hidden = !!el || !st.target;
+    // A step whose part of the page is not there: counted once per page load, so a broken guide shows on the Guides page.
+    if (!el && st.target && !missed.has(at)) { missed.add(at); send(`miss${at + 1}`); }
     if (!el) return;
     spot = el;
     el.classList.add('fb-spot');
@@ -140,7 +142,7 @@ export function pageGuides({ root, credentials = 'same-origin', headers = () => 
     loadedFor = path;
     if (guide) hide(false);
     closeMenu(false);
-    guide = null; labels();
+    guide = null; missed = new Set(); labels();
     try {
       const res = await fetch(`${url}?page=${encodeURIComponent(path)}`, { credentials, headers: headers() });
       const out = res.ok ? await res.json() : null;

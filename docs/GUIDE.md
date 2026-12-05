@@ -269,7 +269,8 @@ Paths are suggestions; keep the shapes. Every reporter POST needs a same-origin 
 | GET | `<base>/mine/<id>/shot`, `/after` | | image bytes (section 19 headers) |
 | GET | `<base>/review?k=<key>&back=<path>` | | `303` to `back`; sets the review cookie when the key matches; `end=1` clears it (section 25) |
 | GET | `<base>/guide?page=<path>` | | `200 {ok, guide}`: `{page, title, steps:[{text, target}], auto, version}` or `null` (section 28) |
-| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes` or `no` | `200 {ok}`; `422` unknown kind; `404` no such guide |
+| GET | `<base>/guide?page=<key>&exact=1` | | the guide whose page is exactly `<key>` (for docs pages) |
+| POST | `<base>/guide/event` | JSON `{page, kind}`, `kind` = `open`, `auto`, `show`, `done`, `yes`, `no`, or `miss1` to `miss12` | `200 {ok}`; `422` unknown kind; `404` no such guide |
 
 **Use a fixed URL for send.** Do not post the form through a framework "server action" or RPC whose
 endpoint id changes on every deploy: a report written across a deploy fails and is lost.
@@ -286,7 +287,7 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/admin/feedback/feedback.csv` | CSV, newest first, max 5000 rows |
 | GET/POST | `/admin/roadmap/` | Items; `action=ship` calls `shipRoadmapItem()` |
 | GET/POST | `/admin/feedback/orgs/` | Optional audience list |
-| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page` |
+| GET/POST | `/admin/guides/` | Page guides (`adminGuides()`, `saveGuide()`): `?page=` edits one; POST `action=save` with `page, title, steps, auto_open, was`, or `action=delete` with `page`; standalone app: `action=source` with `guides_url`, `action=sync` |
 
 ### Review API (section 17)
 
@@ -297,6 +298,8 @@ endpoint id changes on every deploy: a report written across a deploy fails and 
 | GET | `/api/feedback/reports/<id>/shot` | | image bytes |
 | PATCH | `/api/feedback/reports/<id>` | any of `status, title, staff_note, change_note, change_link, roadmap_item_id, change_kind, change_steps, guide_url, guide_title, priority, tags, assignee, duplicate_of` (`null` unmerges) | `200 {ok, notice}`; `422` with the reason; `404` |
 | POST | `/api/feedback/reports` | `{email, comment, kind?, page?, org_id?}` | `201 {ok, id}` |
+| GET | `/api/feedback/guides` | | `{ok, guides:[{page, title, steps, auto, version, source, broken}]}` |
+| PUT | `/api/feedback/guides` | a guides file (Markdown or JSON, at most 256 KB) | `200 {ok, added, updated, removed, kept, skipped}`; `422` unreadable |
 
 All answer `404` while `FEEDBACK_ROUTINE_TOKEN` is unset and `401` on a wrong token (compared in
 constant time). Send `cache-control: no-store`. Keep these routes outside the host's session auth
@@ -915,6 +918,29 @@ seeded with one for the sample page). On other sites the embed calls `/embed/gui
 `/embed/guide/event` under the same allowlist as reports; the panel lives in the shadow root and the
 mark goes on the host page's element (`/embed-page.css` carries the `.fb-spot` rule). Paths are
 matched without the site, so one Heardback serving several sites shares guides by path.
+
+**Guides file** (`parseGuideFile()`, `syncGuides()`, `pullGuides()`). To keep guides with your docs,
+write them in one file: Markdown, where each guide starts with a heading `## /page/ | Title`, its
+numbered or bulleted lines are the steps, an `auto: no` line keeps it in the menu only, and every
+other line (the article itself) is ignored; or JSON, `{"guides": [{page, title, steps, auto}]}`. The
+standalone app reads it from an https address set on the Guides page (or `FEEDBACK_GUIDES_URL`) every
+hour and on **Sync now**, at most 256 KB; or a docs repo's CI pushes it with
+`PUT /api/feedback/guides` and the review token (`GET` lists the guides). The file's guides replace
+the ones it gave before, are read-only on the Guides page (marked "From file"), and win over a guide
+written on the page for the same path; guides written on the page for other paths stay. Each sync is
+recorded with its counts (added, changed, removed, unchanged, skipped) or its error.
+
+**On a docs page** (`/guide-embed.js`). `<div data-heardback-guide="/projects/"></div>` plus
+`<script src="https://<heardback>/guide-embed.js" async></script>` renders that guide's title and
+steps as a plain list in the page's own styles (`.heardback-guide`, `.heardback-guide-title`;
+`data-heardback-title="off"` drops the title). It calls `/embed/guide?exact=1&page=` under the embed
+allowlist, so the docs site must be listed under Settings > Install. The div's own text stays when the
+guide cannot be read.
+
+**Drift.** When Show me cannot find a step's element, the widget posts `missN` (N = step number) once
+per page load. The Guides page shows those steps with 30-day counts under Not found, and the third
+miss of the same step in a day posts one line to the new-report webhook, so a redesign that breaks a
+guide is noticed without anyone checking.
 
 **Porting.** Run `migrations/upgrade-2.2.sql`, serve `client/guides.js` next to `feedback.js`, keep
 `data-fb-guide`, `data-fb-fab`, the menu and the panel from `client/widget.html`, route the two

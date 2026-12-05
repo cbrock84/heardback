@@ -184,27 +184,49 @@ ${field('Bucket', '', `<select name="bucket">${Object.entries(BUCKETS).filter(([
 
 /** Page guides: each guide with its last 30 days, the form to add or edit one, and the busiest pages without one. */
 export function guidesPage(d, o) {
-  const q = o.query, g = d.edit;
+  const q = o.query, g = d.edit, file = g?.source === 'file';
   const fresh = q.get('new') || '';
-  const err = { page: 'Give the page as a path that starts with /, like /projects/ or /settings/*.', steps: 'Give the guide a title and at least one step.', taken: 'Another guide already covers that page.', full: 'That is the most guides this app can hold. Delete one first.' }[q.get('e')];
+  const err = { page: 'Give the page as a path that starts with /, like /projects/ or /settings/*.', steps: 'Give the guide a title and at least one step.', taken: 'Another guide already covers that page.',
+    full: 'That is the most guides this app can hold. Delete one first.', file: 'That guide comes from the guides file. Change it there.', url: 'The guides file address must start with https://.' }[q.get('e')];
   const helped = c => (c.yes + c.no ? `${Math.round((100 * c.yes) / (c.yes + c.no))}%` : '–');
-  const rows = d.guides.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Page</th><th>Guide</th><th>Steps</th><th>Opened ${info('From the menu, plus the times it opened by itself on a first visit.')}</th><th>Show me</th><th>Finished</th><th>Helped ${info('Share of Yes answers to "Did this help?"')}</th><th></th></tr></thead><tbody>${d.guides.map(x =>
-    `<tr${g && g.page === x.page ? ' aria-current="true"' : ''}><td class="path">${esc(x.page)}</td><td>${esc(x.title)}${x.auto ? '' : ' <span class="tag">Menu only</span>'}</td><td>${x.steps.length}</td><td>${x.counts.open + x.counts.auto}</td><td>${x.counts.show}</td><td>${x.counts.done}</td><td>${helped(x.counts)}</td>
-<td><a class="btn ghost sm" href="/admin/guides/?page=${encodeURIComponent(x.page)}#guide">Edit</a></td></tr>`).join('')}</tbody></table></div>`
-    : '<div class="empty"><p>No guides yet. Write the first one for your busiest page.</p></div>';
+  const broken = x => (x.broken.length ? `<span class="pill amber" title="Show me could not find these steps on the page in the last 30 days">${x.broken.map(b => `Step ${b.step} (${b.n})`).join(', ')}</span>` : '–');
+  const rows = d.guides.length ? `<div class="table-wrap"><table class="table"><thead><tr><th>Page</th><th>Guide</th><th>Steps</th><th>Opened ${info('From the menu, plus the times it opened by itself on a first visit.')}</th><th>Show me</th><th>Finished</th><th>Helped ${info('Share of Yes answers to "Did this help?"')}</th><th>Not found ${info('Steps whose part of the page Show me could not find, with how often, last 30 days. Usually a changed page or selector. Three misses in a day also post to the webhook.')}</th><th></th></tr></thead><tbody>${d.guides.map(x =>
+    `<tr${g && g.page === x.page ? ' aria-current="true"' : ''}><td class="path">${esc(x.page)}</td><td>${esc(x.title)}${x.source === 'file' ? ' <span class="tag">From file</span>' : ''}${x.auto ? '' : ' <span class="tag">Menu only</span>'}</td><td>${x.steps.length}</td><td>${x.counts.open + x.counts.auto}</td><td>${x.counts.show}</td><td>${x.counts.done}</td><td>${helped(x.counts)}</td><td>${broken(x)}</td>
+<td><a class="btn ghost sm" href="/admin/guides/?page=${encodeURIComponent(x.page)}#guide">${x.source === 'file' ? 'View' : 'Edit'}</a></td></tr>`).join('')}</tbody></table></div>`
+    : '<div class="empty"><p>No guides yet. Write the first one for your busiest page, or point Heardback at a guides file.</p></div>';
   const next = d.next.length ? `<section class="card"><div class="card-h"><h2>Busiest pages without a guide ${info('From usage counts, last 30 days. Admin pages are left out.')}</h2></div><ul class="states">${d.next.map(n =>
     `<li><a href="/admin/guides/?new=${encodeURIComponent(n.path)}#guide"><span class="path">${esc(n.path)}</span><span class="n">${n.views} views · ${n.people} people</span></a></li>`).join('')}</ul></section>` : '';
-  return `${o.on ? '' : '<div class="flash warn" role="status">Guides are off (FEEDBACK_GUIDES_ENABLED). People will not see them until it is turned back on.</div>'}${err ? `<div class="flash warn" role="alert">${esc(err)}</div>` : ''}
-<section class="card flush">${rows}</section>
-<div class="grid2">
-<form method="post" class="card" id="guide"><div class="card-h"><h2>${g ? 'Edit guide' : 'New guide'} ${info('A guide shows under the ? button on its page: numbered steps, and Show me, which marks each step\'s part of the page and moves on when it is used.')}</h2>${g ? '<a href="/admin/guides/#guide">New guide</a>' : ''}</div>
+  const src = o.source, last = src?.last;
+  const lastLine = last ? (last.ok ? `Read ${ago(last.at)}: ${Number(last.added)} added, ${Number(last.updated)} changed, ${Number(last.removed)} removed, ${Number(last.kept)} unchanged${last.skipped ? `, ${Number(last.skipped)} skipped (no page, title or steps, or a page listed twice)` : ''}.` : `Last try ${ago(last.at)} failed: ${esc(last.error)}`) : 'Not read yet.';
+  const source = src ? `<section class="card" id="source"><div class="card-h"><h2>Guides file ${info('Keep guides with your docs: one Markdown or JSON file that Heardback reads every hour. Its guides show here read-only and replace any written here for the same page. Your docs repo can also push the file on each merge: PUT /api/feedback/guides with the review token.')}</h2>${src.url ? `<form method="post"><input type="hidden" name="action" value="sync"><button class="btn ghost sm">Sync now</button></form>` : ''}</div>
+<form method="post" class="row"><input type="hidden" name="action" value="source"><input name="guides_url" type="url" value="${esc(src.from === 'settings' ? src.url : '')}" placeholder="${esc(src.from === 'env' ? src.url : 'https://docs.example.com/heardback-guides.md')}" maxlength="500" aria-label="Guides file address"><button class="btn ghost">Save</button></form>
+${src.url ? `<p class="${last && !last.ok ? 'flash warn' : 'muted'}">${lastLine}</p>` : ''}
+<details><summary>File format</summary><textarea readonly rows="9" class="mono handoff">## /projects/ | Export a project list
+Any text here is for your docs readers and is ignored.
+
+1. Open **Projects**. | a[href="/projects/"]
+2. Press **Export**. | [data-guide="export"]
+3. Pick **Spreadsheet** and press **Download**.
+
+## /settings/* | Change your settings
+auto: no
+- Open **Settings** from your name. | #user-menu</textarea></details>
+<details><summary>Show a guide on a docs page</summary><p class="muted">Add your docs site under Settings &gt; Install, then put this where the steps should appear. It shows the same steps people see in the app.</p><textarea readonly rows="2" class="mono handoff">&lt;div data-heardback-guide="/projects/"&gt;&lt;/div&gt;
+&lt;script src="${esc(o.origin)}/guide-embed.js" async&gt;&lt;/script&gt;</textarea></details></section>` : '';
+  const form = file ? `<section class="card" id="guide"><div class="card-h"><h2>${esc(g.title)}</h2><a href="/admin/guides/#guide">New guide</a></div><p class="muted">From the guides file. Change it there; this copy updates on the next sync.</p>
+<p class="path">${esc(g.page)}</p><ol>${g.steps.map(st => `<li>${esc(st.text)}${st.target ? ` <code>${esc(st.target)}</code>` : ''}</li>`).join('')}</ol></section>`
+    : `<form method="post" class="card" id="guide"><div class="card-h"><h2>${g ? 'Edit guide' : 'New guide'} ${info('A guide shows under the ? button on its page: numbered steps, and Show me, which marks each step\'s part of the page and moves on when it is used.')}</h2>${g ? '<a href="/admin/guides/#guide">New guide</a>' : ''}</div>
 <input type="hidden" name="action" value="save">${g ? `<input type="hidden" name="was" value="${esc(g.page)}">` : ''}
 ${field('Page', 'A path on your site. Use :id for any number or id, as in usage counts (/projects/:id/), or end with * for every page under it (/settings/*). An exact page wins over a * page.', `<input name="page" required maxlength="200" value="${esc(g ? g.page : fresh)}" placeholder="/projects/">`)}
 ${field('Title', 'What the guide helps with, in a few words.', `<input name="title" required maxlength="140" value="${esc(g?.title || '')}" placeholder="Export a project list">`)}
 ${field('Steps', 'One step per line, up to 12. To mark part of the page for Show me, end the line with " | " and a CSS selector. A report\'s Element field (Point at it on the page) gives you one. Put **words** in bold.', `<textarea name="steps" rows="8" required class="mono" placeholder="Open the project you want. | [data-testid=&quot;projects&quot;]&#10;Press **Export**. | button[aria-label=&quot;Export&quot;]&#10;Pick **Spreadsheet** and press **Download**.">${esc(g ? guideStepsText(g.steps) : '')}</textarea>`)}
 <label class="check"><input type="checkbox" name="auto_open" value="1"${!g || g.auto ? ' checked' : ''}> Open by itself the first time someone visits the page ${info('Once per person, and once more after the guide changes.')}</label>
-<div class="actions"><button class="btn">Save guide</button>${g ? `<span class="muted">Last changed by ${esc(g.updated_by || '')} ${ago(g.updated_at)}</span>` : ''}</div></form>
-<div class="stack">${g ? `<form method="post" class="card"><div class="card-h"><h2>Delete this guide</h2></div><input type="hidden" name="action" value="delete"><input type="hidden" name="page" value="${esc(g.page)}"><p class="muted">Removes the guide and its counts.</p><button class="btn ghost">Delete guide</button></form>` : ''}${next}</div>
+<div class="actions"><button class="btn">Save guide</button>${g ? `<span class="muted">Last changed by ${esc(g.updated_by || '')} ${ago(g.updated_at)}</span>` : ''}</div></form>`;
+  return `${o.on ? '' : '<div class="flash warn" role="status">Guides are off (FEEDBACK_GUIDES_ENABLED). People will not see them until it is turned back on.</div>'}${err ? `<div class="flash warn" role="alert">${esc(err)}</div>` : ''}
+<section class="card flush">${rows}</section>
+<div class="grid2">
+${form}
+<div class="stack">${g && !file ? `<form method="post" class="card"><div class="card-h"><h2>Delete this guide</h2></div><input type="hidden" name="action" value="delete"><input type="hidden" name="page" value="${esc(g.page)}"><p class="muted">Removes the guide and its counts.</p><button class="btn ghost">Delete guide</button></form>` : ''}${source}${next}</div>
 </div>`;
 }
 

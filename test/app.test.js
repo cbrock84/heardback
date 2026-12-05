@@ -313,3 +313,45 @@ test('page guides: each demo sandbox has its own, seeded with the sample page gu
   await a.req('/', { cookies: b });
   assert.equal((await (await a.req('/feedback/guide?page=%2Fx%2F', { cookies: b })).json()).guide, null);
 });
+
+test('guides file: settings address, sync now, push by API, docs embed, alert on a broken step', async () => {
+  const hook = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = async (u, init) => {
+    if (String(u).startsWith('https://docs.example.com/')) return new Response('## /p/ | P\n1. Press **Go**. | #go\n2. Then this. | #then');
+    if (String(u).startsWith('https://hooks.example.com/')) { hook.push(JSON.parse(init.body)); return new Response('ok'); }
+    return real(u, init);
+  };
+  try {
+    const a = app({ FEEDBACK_ROUTINE_TOKEN: 'routine-token-123' });
+    await a.req('/signin', { method: 'POST', form: { email: 'boss@example.com', password: 'pw-admin' } });
+    assert.match((await a.req('/admin/guides/', { method: 'POST', form: { action: 'source', guides_url: 'http://docs.example.com/g.md' } })).headers.get('location'), /e=url/);
+    await a.req('/admin/guides/', { method: 'POST', form: { action: 'source', guides_url: 'https://docs.example.com/g.md' } });
+    const page = await (await a.req('/admin/guides/')).text();
+    assert.match(page, /From file/);
+    assert.match(page, /1 added/);
+    assert.match(page, /guide-embed\.js/);
+    assert.equal((await (await a.req('/feedback/guide?page=%2Fp%2F')).json()).guide.steps.length, 2);
+
+    // CI push with the review token.
+    assert.equal((await a.req('/api/feedback/guides', { method: 'PUT', body: '## /q/ | Q\n1. Hi.', cookies: new Map() })).status, 401);
+    const put = await a.req('/api/feedback/guides', { method: 'PUT', body: '## /q/ | Q\n1. Hi.', headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() });
+    assert.deepEqual(await put.json(), { ok: true, added: 1, updated: 0, removed: 1, kept: 0, skipped: 0 });
+    const listed = await (await a.req('/api/feedback/guides', { headers: { authorization: 'Bearer routine-token-123' }, cookies: new Map() })).json();
+    assert.deepEqual(listed.guides.map(g => g.page), ['/q/']);
+
+    // Docs embed: the script, and the exact guide for an allowed docs site.
+    const js = await (await a.req('/guide-embed.js')).text();
+    assert.match(js, /data-heardback-guide/);
+    const site = 'https://docs.example.org';
+    await a.db.run("INSERT INTO hb_settings (scope, k, v) VALUES ('global', 'embed_origins', ?)", [site]);
+    assert.equal((await (await a.req('/embed/guide?exact=1&page=%2Fq%2F', { headers: { origin: site }, cookies: new Map() })).json()).guide.title, 'Q');
+
+    // Three misses of one step in a day post once to the webhook.
+    await a.db.run("INSERT INTO hb_settings (scope, k, v) VALUES ('global', 'webhook_url', 'https://hooks.example.com/x')", []);
+    for (let i = 0; i < 4; i++) await a.req('/feedback/guide/event', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ page: '/q/', kind: 'miss1' }) });
+    assert.equal(hook.length, 1);
+    assert.match(hook[0].text, /Guide \/q\/: step 1/);
+    assert.match(await (await a.req('/admin/guides/')).text(), /Step 1 \(4\)/);
+  } finally { globalThis.fetch = real; }
+});

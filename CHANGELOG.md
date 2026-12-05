@@ -16,8 +16,17 @@
   the Guides page with the busiest pages that have no guide yet.
 - Single-page apps: the widget looks for the page's guide again after each route change.
 - Demo sandboxes start with a guide for the sample page.
-- `client/guides.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
-  `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), section 28 of the guide.
+
+### Added (guides from your docs)
+- Guides file: write guides in one Markdown or JSON file next to your docs. Heardback reads it from an
+  https address every hour and on Sync now, or your docs repo's CI pushes it (`PUT /api/feedback/guides`
+  with the review token). File guides are read-only on the Guides page and replace their old copies.
+- Docs embed: `<div data-heardback-guide="/projects/">` plus `/guide-embed.js` shows a guide's steps on a
+  docs page, so the article and the in-app help never drift.
+- Drift report: when Show me cannot find a step on the page, the step is counted under Not found on
+  the Guides page, and the third miss in a day posts to the webhook.
+- `client/guides.js`, `app/guides-sync.js`, `migrations/upgrade-2.2.sql` (new tables `feedback_guides` and
+  `feedback_guide_events`), `FEEDBACK_GUIDES_ENABLED` (on by default), `FEEDBACK_GUIDES_URL`, section 28 of the guide.
 
 ### Changed
 - The ? button carries `data-fb-fab` instead of `data-fb-open`; the menu's Send feedback item and any
