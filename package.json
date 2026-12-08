@@ -1,6 +1,6 @@
 {
   "name": "heardback",
-  "version": "2.1.0",
+  "version": "2.2.0-dev",
   "description": "In-app feedback with screenshots, triage, and a fixed email that closes the loop with the reporter.",
   "private": true,
   "type": "module",
