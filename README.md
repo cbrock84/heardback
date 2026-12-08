@@ -32,7 +32,7 @@ email in the Outbox. Nothing is emailed for real, and each sandbox is deleted af
   sign-off, support address and footer, with a live email preview and a "Send me a test" button.
 - **Webhook**: each new report is POSTed as JSON with a `text` line, so a Slack or Teams incoming
   webhook works as is.
-- **Page guides**: write a short how-to for any page, and the same ? button offers "Help for this
+- **Page guides** (on main, not yet in a release; coming in 2.2.0): write a short how-to for any page, and the same ? button offers "Help for this
   page": numbered steps, a **Show me** walk-through that highlights each button or field in turn and
   moves on when it is used, an automatic first-visit open, and "Did this help?" counts per guide.
   Keep guides in one Markdown file with your docs: Heardback syncs it, docs pages can show the same
