@@ -67,7 +67,12 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
      duplicate of a report, 0.9 or more        PATCH duplicate_of = that id and staff_note = the
                                                triage line; nothing else (its reporter hears back
                                                when that report ships)
-     duplicate of an open issue, 0.9 or more   comment on that issue; no new issue
+     duplicate of an open issue, 0.9 or more   comment on that issue; no new issue. If the issue
+                                               came from another report ("Feedback #<id>"): PATCH
+                                               duplicate_of = that id and staff_note = the triage
+                                               line. Any other issue: PATCH status "known", title =
+                                               a short public line, staff_note = the issue URL and
+                                               the triage line on the next line
      duplicate below 0.9                       treat as new; name the possible duplicate in the
                                                issue and in the Decide email
      severity "blocks a task", or reply_today
@@ -86,7 +91,8 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
    for an idea. When more than one row applies, the highest priority reached at 0.85 or more wins.
    Praise, questions, and problems whose severity is "not a defect" get no priority.
    The triage line records every score, n/a where a question does not apply, and the result after
-   "->" (p1, suggested p2 (0.72), needs a person, no priority, or duplicate of #<id>), for example:
+   "->" (p1, suggested p2 (0.72), needs a person, no priority, duplicate of #<id>, or duplicate of
+   <issue URL>), for example:
    triage: sev=blocks(0.91) repro=yes(0.88) errors=yes(0.86) dup=none(0.95) exists=n/a
    reply=no(0.90) kind=ok(0.97) -> p1
    For each report that is not a duplicate, open one issue titled "Feedback #<id>: <what is
