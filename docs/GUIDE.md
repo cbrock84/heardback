@@ -575,18 +575,26 @@ repository, the issue tracker, and a mailbox. Run it twice a day on odd minutes 
      refused, stop and tell the owner; never bypass a branch rule. **Only after the merge**, PATCH
      the report fixed in one call with `change_note`, `change_link`, `change_kind`, steps and guide.
    - no: close the issue as not planned; PATCH `closed`. later: label and leave open. Unclear: ask once.
-2. **New reports.** Skip duplicates (comment on the open issue) and test reports. View the
-   screenshot, find the code, check open pull requests, open one issue with the finding (file and
-   line) and a recommended decision. PATCH `known` with a short public title and the issue URL in
-   `staff_note`.
+2. **New reports.** Skip test reports. View the screenshot, find the code, check open pull
+   requests and issues. Then **score** the report: a fixed set of questions (severity, enough to
+   reproduce, matching console errors, duplicate, already exists, reporter blocked), each with a
+   confidence from 0 to 1. A table in the prompt maps the answers to actions: priority (p1 blocks a
+   task or the reporter is blocked, p2 degrades a task, p3 cosmetic or a new idea) and tags (`repro`,
+   `no-repro`, `console-error`, `exists-already`, `reply-today`) only at 0.85 or more; from 0.6 to
+   0.85 the priority is only suggested in the Decide email; below 0.6 it is flagged for a person. A
+   duplicate is merged (`duplicate_of`) only at 0.9 or more. Then open one issue with the finding
+   (file and line), the scores and a recommended decision, and PATCH `known` with a short public
+   title, the issue URL and a one-line triage summary in `staff_note`, and any priority and tags.
 3. **Decide email** only when step 2 opened issues: `[Decide] Feedback <Mon D>: <n> items`, one
-   numbered block per report (numbered by report id so one reply covers all). Short enough for a phone.
+   numbered block per report (numbered by report id so one reply covers all), highest priority
+   first, each with its priority and triage line. Short enough for a phone.
 4. **Closure check**: every report set fixed answered `emailed`; report failures.
 5. **Log** counts; message the owner only when something was opened, merged, failed or blocked.
 
-Rules: the only data it changes is report fields; no other contact with users; no production
-settings, secrets or switches; never name the AI tool or vendor in emails, issues users can see, or
-pages.
+Rules: the only data it changes is report fields (priority, tags and duplicates only as the
+table allows, never over a priority or tags a person set); no other contact with users; no
+production settings, secrets or switches; never name the AI tool or vendor in emails, issues users
+can see, or pages.
 
 Most schedulers cannot edit a stored prompt. Keep the prompt in the repository; when it changes,
 create a new run and disable (do not delete) the old one.

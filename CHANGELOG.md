@@ -57,6 +57,12 @@
   tick; "Open this page" link; Opened splits menu opens from first-visit opens; "Broken steps".
 
 ### Changed
+- Review routine: each new report is scored first (severity, enough to reproduce, matching console
+  errors, duplicate, already exists, reporter blocked), each answer with a confidence. The routine
+  sets priority and tags only at 0.85 or more and merges a duplicate only at 0.9 or more; from 0.6 it
+  suggests a priority in the Decide email, and below that it flags the report for a person. A
+  one-line triage summary goes in `staff_note`, and the Decide email lists the highest priority first.
+  Replace your scheduled run with the new prompt to use it.
 - The ? button carries `data-fb-fab` instead of `data-fb-open`; the menu's Send feedback item and any
   other `[data-fb-open]` element still open the form. Hosts that copied `widget.html` should copy it again.
 
