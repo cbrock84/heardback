@@ -592,8 +592,9 @@ repository, the issue tracker, and a mailbox. Run it twice a day on odd minutes 
 5. **Log** counts; message the owner only when something was opened, merged, failed or blocked.
 
 Rules: the only data it changes is report fields (priority, tags and duplicates only as the
-table allows, never over a priority or tags a person set); no other contact with users; no production settings, secrets or switches; never
-name the AI tool or vendor in emails, issues users can see, or pages.
+table allows, never over a priority or tags a person set); no other contact with users; no
+production settings, secrets or switches; never name the AI tool or vendor in emails, issues users
+can see, or pages.
 
 Most schedulers cannot edit a stored prompt. Keep the prompt in the repository; when it changes,
 create a new run and disable (do not delete) the old one.
