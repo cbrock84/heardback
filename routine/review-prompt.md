@@ -116,9 +116,9 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
 
 Rules: the only app data you change is report status, title, staff_note, change_note, change_link,
 change_kind, change_steps, guide_url, guide_title, and, only as the step 2 table allows, priority,
-tags and duplicate_of. No other contact with users or customers. Do not change production
-settings, secrets or feature switches. Never name an AI tool or vendor in emails, in issues users
-can see, or on pages.
+tags and duplicate_of. Never change a priority or tags a person already set on a report. No other
+contact with users or customers. Do not change production settings, secrets or feature switches.
+Never name an AI tool or vendor in emails, in issues users can see, or on pages.
 ```
 
 ## Placeholders

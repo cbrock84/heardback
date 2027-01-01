@@ -592,7 +592,7 @@ repository, the issue tracker, and a mailbox. Run it twice a day on odd minutes 
 5. **Log** counts; message the owner only when something was opened, merged, failed or blocked.
 
 Rules: the only data it changes is report fields (priority, tags and duplicates only as the
-table allows); no other contact with users; no production settings, secrets or switches; never
+table allows, never over a priority or tags a person set); no other contact with users; no production settings, secrets or switches; never
 name the AI tool or vendor in emails, issues users can see, or pages.
 
 Most schedulers cannot edit a stored prompt. Keep the prompt in the repository; when it changes,
@@ -3787,9 +3787,9 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
 
 Rules: the only app data you change is report status, title, staff_note, change_note, change_link,
 change_kind, change_steps, guide_url, guide_title, and, only as the step 2 table allows, priority,
-tags and duplicate_of. No other contact with users or customers. Do not change production
-settings, secrets or feature switches. Never name an AI tool or vendor in emails, in issues users
-can see, or on pages.
+tags and duplicate_of. Never change a priority or tags a person already set on a report. No other
+contact with users or customers. Do not change production settings, secrets or feature switches.
+Never name an AI tool or vendor in emails, in issues users can see, or on pages.
 ```
 
 ## Placeholders
