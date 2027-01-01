@@ -579,7 +579,7 @@ repository, the issue tracker, and a mailbox. Run it twice a day on odd minutes 
    requests and issues. Then **score** the report: a fixed set of questions (severity, enough to
    reproduce, matching console errors, duplicate, already exists, reporter blocked), each with a
    confidence from 0 to 1. A table in the prompt maps the answers to actions: priority (p1 blocks a
-   task or the reporter is blocked, p2 degrades a task, p3 cosmetic or an idea) and tags (`repro`,
+   task or the reporter is blocked, p2 degrades a task, p3 cosmetic or a new idea) and tags (`repro`,
    `no-repro`, `console-error`, `exists-already`, `reply-today`) only at 0.85 or more; from 0.6 to
    0.85 the priority is only suggested in the Decide email; below 0.6 it is flagged for a person. A
    duplicate is merged (`duplicate_of`) only at 0.9 or more. Then open one issue with the finding
@@ -3751,7 +3751,7 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
      severity "degrades a task", 0.85 or more  priority p2
      severity "cosmetic", 0.85 or more         priority p3
      an idea (kind_fit says idea), 0.85 or
-       more                                    priority p3
+       more, and exists is not yes             priority p3
      that answer from 0.6 to below 0.85        no priority; "suggested <priority> (<confidence>)",
                                                e.g. "suggested p2 (0.72)", in the Decide email
      that answer below 0.6                     no priority; "needs a person" in the Decide email
@@ -3760,7 +3760,8 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
                                                reply-today (reply_today yes)
    "That answer" is the one that decides the priority: severity, or reply_today for p1, or kind_fit
    for an idea. When more than one row applies, the highest priority reached at 0.85 or more wins.
-   Praise, questions, and problems whose severity is "not a defect" get no priority.
+   Praise, questions, ideas the app already has (exists yes), and problems whose severity is
+   "not a defect" get no priority.
    The triage line records every score, n/a where a question does not apply, and the result after
    "->" (p1, suggested p2 (0.72), needs a person, no priority, duplicate of #<id>, or duplicate of
    <issue URL>), for example:

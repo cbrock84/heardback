@@ -579,7 +579,7 @@ repository, the issue tracker, and a mailbox. Run it twice a day on odd minutes 
    requests and issues. Then **score** the report: a fixed set of questions (severity, enough to
    reproduce, matching console errors, duplicate, already exists, reporter blocked), each with a
    confidence from 0 to 1. A table in the prompt maps the answers to actions: priority (p1 blocks a
-   task or the reporter is blocked, p2 degrades a task, p3 cosmetic or an idea) and tags (`repro`,
+   task or the reporter is blocked, p2 degrades a task, p3 cosmetic or a new idea) and tags (`repro`,
    `no-repro`, `console-error`, `exists-already`, `reply-today`) only at 0.85 or more; from 0.6 to
    0.85 the priority is only suggested in the Decide email; below 0.6 it is flagged for a person. A
    duplicate is merged (`duplicate_of`) only at 0.9 or more. Then open one issue with the finding

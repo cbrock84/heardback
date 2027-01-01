@@ -80,7 +80,7 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
      severity "degrades a task", 0.85 or more  priority p2
      severity "cosmetic", 0.85 or more         priority p3
      an idea (kind_fit says idea), 0.85 or
-       more                                    priority p3
+       more, and exists is not yes             priority p3
      that answer from 0.6 to below 0.85        no priority; "suggested <priority> (<confidence>)",
                                                e.g. "suggested p2 (0.72)", in the Decide email
      that answer below 0.6                     no priority; "needs a person" in the Decide email
@@ -89,7 +89,8 @@ run. Mail: {MAIL_CONNECTOR}, mailbox {OWNER_EMAIL}.
                                                reply-today (reply_today yes)
    "That answer" is the one that decides the priority: severity, or reply_today for p1, or kind_fit
    for an idea. When more than one row applies, the highest priority reached at 0.85 or more wins.
-   Praise, questions, and problems whose severity is "not a defect" get no priority.
+   Praise, questions, ideas the app already has (exists yes), and problems whose severity is
+   "not a defect" get no priority.
    The triage line records every score, n/a where a question does not apply, and the result after
    "->" (p1, suggested p2 (0.72), needs a person, no priority, duplicate of #<id>, or duplicate of
    <issue URL>), for example:
